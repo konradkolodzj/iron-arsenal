@@ -1,0 +1,83 @@
+cmake_minimum_required(VERSION 3.18)
+project(IronArsenal LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+
+find_package(OpenGL REQUIRED)
+
+# ---- GLFW: use a system install if present, otherwise fetch the source ----
+option(USE_SYSTEM_GLFW "Prefer an installed GLFW 3.3+" ON)
+if(USE_SYSTEM_GLFW)
+  find_package(glfw3 3.3 QUIET)
+endif()
+if(NOT glfw3_FOUND)
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  if(UNIX AND NOT APPLE)
+    # X11 only by default (works under XWayland too) - fewer -dev packages needed.
+    option(GLFW_BUILD_WAYLAND "Build GLFW Wayland backend" OFF)
+  endif()
+  FetchContent_Declare(glfw
+    GIT_REPOSITORY https://github.com/glfw/glfw.git
+    GIT_TAG 3.4
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(glfw)
+endif()
+
+# ---- Dear ImGui (UI) ----
+FetchContent_Declare(imgui
+  GIT_REPOSITORY https://github.com/ocornut/imgui.git
+  GIT_TAG v1.91.5
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(imgui)  # no CMakeLists upstream: this just downloads it
+
+add_library(imgui STATIC
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/imgui_demo.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl2.cpp)
+target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+
+# ---- UI font: Roboto Medium (Apache 2.0, shipped with Dear ImGui), embedded so the exe stays self-contained ----
+set(UI_FONT_TTF ${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf)
+set(UI_FONT_H ${CMAKE_CURRENT_BINARY_DIR}/gen/font_ui.h)
+if(NOT EXISTS ${UI_FONT_H} OR ${UI_FONT_TTF} IS_NEWER_THAN ${UI_FONT_H})
+  file(READ ${UI_FONT_TTF} UI_FONT_HEX HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," UI_FONT_BYTES "${UI_FONT_HEX}")
+  string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){32})" "\\1\n" UI_FONT_BYTES "${UI_FONT_BYTES}")
+  file(WRITE ${UI_FONT_H} "// generated from Roboto-Medium.ttf\nstatic const unsigned char FONT_UI[] = {\n${UI_FONT_BYTES}\n};\n")
+endif()
+target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
+
+# ---- Game ----
+file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+add_executable(iron_arsenal ${GAME_SOURCES})
+target_link_libraries(iron_arsenal PRIVATE imgui glfw OpenGL::GL)
+target_include_directories(iron_arsenal PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen)
+
+if(MSVC)
+  target_compile_options(iron_arsenal PRIVATE /utf-8 /W3 /permissive-)
+  target_compile_definitions(iron_arsenal PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+  # GUI app without a console window, but keep the standard main()
+  set_target_properties(iron_arsenal PROPERTIES WIN32_EXECUTABLE TRUE)
+  target_link_options(iron_arsenal PRIVATE /ENTRY:mainCRTStartup)
+  # symbols for release builds too (crash traces); the .pdb is not needed to run the game
+  target_compile_options(iron_arsenal PRIVATE $<$<CONFIG:Release>:/Zi>)
+  target_link_options(iron_arsenal PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+elseif(WIN32)
+  target_link_options(iron_arsenal PRIVATE -mwindows)
+else()
+  target_compile_options(iron_arsenal PRIVATE -Wall -Wno-unused-parameter)
+endif()

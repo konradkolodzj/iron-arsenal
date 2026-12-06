@@ -1,0 +1,275 @@
+// World state and simulation.
+#pragma once
+#include <deque>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "defs.h"
+
+constexpr int MAP_W = 80;
+constexpr int MAP_H = 52;
+constexpr int RAIL_X = 0;        // rail occupies columns 0..1
+constexpr int FRONT_X = 48;      // x >= FRONT_X is the battlefield
+constexpr int HQ_X = 43, HQ_Y = 24;
+constexpr float BELT_SPEED = 2.0f;   // tiles / s
+constexpr float BELT_SPACING = 0.25f;
+constexpr int MACHINE_OUT_CAP = 10;
+constexpr int PLATFORM_CAP = 200;
+
+extern const int DX[4];
+extern const int DY[4];
+
+struct BeltItem {
+    Item item;
+    float pos; // 0..1 along the belt direction
+};
+
+struct Building {
+    bool alive = true;
+    BType type = B_NONE;
+    int x = 0, y = 0, w = 1, h = 1;
+    int dir = 0;
+    float hp = 1;
+    // machines
+    int recipe = -1;
+    int design = -1;
+    ItemCounts in{};
+    ItemCounts out{};
+    float progress = 0;
+    bool working = false;
+    float prodEff = 0.6f; // HOI4-style production efficiency, grows with experience
+    int limit = 0;        // pause while the HQ warehouse holds >= limit of the product (0 = never)
+    std::string status;
+    int rr = 0;
+    // assembly hall: bill of materials of the selected design (refreshed every tick)
+    ItemCounts need{};
+    float buildTime = 30;
+    int moneyCost = 0;
+    bool designValid = false;
+    // platform
+    Item filter = I_NONE;
+    // belt: two lanes like Factorio, [0] on the left and [1] on the right of the travel direction;
+    // each sorted front (highest pos) first
+    std::vector<BeltItem> lane[2];
+    int beltCount() const { return (int)(lane[0].size() + lane[1].size()); }
+    // inserter
+    Item held = I_NONE;
+    float armT = 0; // 0..1 swing progress
+    bool armBusy = false;
+};
+
+enum UKind { UK_INF, UK_VEHICLE, UK_ATGUN };
+
+struct Unit {
+    int id = 0;
+    bool alive = true;
+    int team = 0; // 0 = player, 1 = enemy
+    UKind kind = UK_INF;
+    std::string name;
+    float x = 0, y = 0;
+    float facing = 0, turret = 0;
+    float hp = 1, maxHp = 1;
+    int men = 0, maxMen = 0;
+    float armorF = 0, armorS = 0;
+    float speed = 0.5f;
+    float turnRate = 2.0f;
+    float traverse = 2.0f;
+    bool casemate = false;
+    bool hasTurret = false;
+    WeaponId w1 = W_NONE, w2 = W_NONE;
+    float rl1 = 0, rl2 = 0;
+    float size = 1;
+    int target = -1;      // unit id
+    int targetB = -1;     // building index
+    float scanT = 0;
+    bool hasMove = false;
+    float mx = 0, my = 0;
+    bool hasPost = false;   // where an idle defender stands guard (it may step out a little to engage)
+    float postX = 0, postY = 0;
+    bool selected = false;
+    bool towed = false;
+    bool moving = false;
+    int chassis = 0;
+    DKind dk = DK_TANK;
+    int gunTier = 0;
+    int turretType = TU_NONE;
+    int enemyType = -1;
+    int wave = 0;
+    float flash = 0;
+    float lastFired = -100; // game time of the last shot (reveals concealed units)
+    float bob = 0;
+    ArmorSet arm;          // vehicles / gun shields
+    Look look;             // 3D model description
+    float trackPhase = 0;  // distance driven (animates tracks and wheels)
+    // crew and modules inside (War Thunder-style damage): what a penetrating shell can hit
+    std::vector<VPart> parts;
+    HullShape shape;       // hull geometry (m) for where shells enter
+    bool hasShape = false;
+    int crewTotal = 0, crewAlive = 0;
+    bool immobile = false; // engine / transmission / driver out
+    bool gunOut = false;   // nobody left to fire the main gun
+    bool twinMG = false;   // coaxial + bow MG
+    float burnT = 0;       // on fire
+    float stunT = 0;       // crew reshuffling after a casualty
+    float reloadK = 1, accK = 1, scanK = 1;
+    float cover = 0;       // AT guns: share of the crew behind the shield
+    int cargo = 0;         // infantry riding inside, dismount at the rally point
+};
+
+struct Tracer { float x0, y0, x1, y1, t, big; float z0 = 0.45f, z1 = 0.2f; };
+// purely visual: smoke, dust, steam
+struct Puff {
+    float x, y, z, vx, vy, vz;
+    float t, life, size, grow;
+    Color col;
+};
+// knocked-out vehicles stay on the field and burn for a while
+struct Wreck {
+    Look look;
+    float x, y, facing, turret;
+    float t = 0;
+};
+struct Boom { float x, y, t, size; };
+struct FloatText { float x, y, t; std::string text; Color col; };
+struct Message { std::string text; float t; Color col; };
+
+struct Train {
+    int state = 0;     // 0 none, 1 dispatched (off-map), 2 arriving, 3 unloading, 4 leaving
+    float timer = 0;
+    float y = -20;     // y of locomotive front
+    float dist = 0;    // distance travelled (wheel animation)
+    float speed = 0;   // tiles / s
+    std::vector<std::pair<Item, int>> wagons;
+    float unloadAcc = 0;
+    float stuckT = 0;
+};
+
+constexpr float WAVE_FIRST = 420;    // seconds until the first attack
+constexpr float WAVE_INTERVAL = 330; // between attacks (waves can overlap)
+
+struct Front {                       // a wave that has been launched
+    int number = 0;
+    std::vector<std::pair<float, int>> queue; // spawn delay, enemy type
+    float clock = 0;
+};
+
+struct WaveState {
+    int number = 1;             // the NEXT wave to arrive
+    float timer = WAVE_FIRST;   // seconds until it attacks
+    std::vector<int> intel;     // its EnemyTypes
+    std::vector<Front> fronts;  // waves still fighting
+    bool active() const { return !fronts.empty(); }
+};
+
+enum Speed { SPD_PAUSE = 0, SPD_1 = 1, SPD_2 = 2, SPD_4 = 4 };
+
+struct Game {
+    Faction faction = F_GERMANY;
+    Faction enemyFaction = F_USSR;
+    std::mt19937 rng{1234};
+
+    float time = 0;
+    int money = 2500;
+    float moneyAcc = 0;
+    int workers = 12;
+    int trucks = 0;
+    int trucksUsed = 0;
+    Tech tech;
+    ItemCounts stock{};        // HQ armory
+    ItemCounts produced{};     // statistics
+    int vehiclesBuilt = 0;
+    std::vector<Design> designs;
+
+    std::vector<Building> buildings;
+    std::vector<int> grid;     // building index per tile or -1
+    std::vector<Unit> units;
+    int nextUnitId = 1;
+
+    Train train;
+    std::vector<std::pair<Item, int>> trainOrder; // what to order (item, wagons)
+    bool trainRepeat = false;
+    float trainRetry = 0;
+    bool trainWarned = false;
+
+    WaveState wave;
+    bool gameOver = false;
+    bool victory = false;
+    bool victoryShown = false;
+    int wavesSurvived = 0;
+    float rallyX = 52.5f, rallyY = 26.5f;
+
+    std::vector<Tracer> tracers;
+    std::vector<Boom> booms;
+    std::vector<FloatText> ftexts;
+    std::deque<Message> log;
+    std::vector<uint8_t> decor; // per-tile ground decoration
+    std::vector<Puff> puffs;
+    std::vector<Wreck> wrecks;
+    std::minstd_rand vrng{777}; // visuals only, keeps the simulation RNG untouched
+    void emitPuff(float x, float y, float z, float size, float life, Color c, float vz = 0.35f, float spread = 0.15f);
+    void updateVisuals(float dt);
+
+    // ---- setup
+    void init(Faction f);
+    // ---- queries
+    bool inMap(int x, int y) const { return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H; }
+    int at(int x, int y) const { return inMap(x, y) ? grid[y * MAP_W + x] : -1; }
+    Building* bAt(int x, int y) { int i = at(x, y); return i >= 0 ? &buildings[i] : nullptr; }
+    int workersNeeded() const;
+    float workEff() const;
+    int incomePerMin() const;
+    int upkeepPerMin() const;
+    int menCount() const;
+    Unit* unitById(int id);
+    // ---- building
+    bool canPlace(BType t, int x, int y, int dir, std::string* why = nullptr) const;
+    int place(BType t, int x, int y, int dir, bool free = false);
+    void demolish(int idx, bool refund);
+    void notify(const std::string& s, Color c = Color(1, 1, 1));
+    // ---- factory
+    bool accepts(const Building& b, Item it) const;
+    void insertItem(Building& b, Item it);
+    bool beltCanEnter(const Building& belt, int lane, float pos) const;
+    void beltInsert(Building& belt, int lane, Item it, float pos);
+    int beltFreeLane(const Building& belt, float pos); // the emptier lane with room at pos, -1 if none
+    bool beltFeeds(int x, int y, int intoDir) const;   // a belt at (x,y) pointing in direction intoDir
+    // lane -1: either lane (machine output); otherwise the lane the item is on now
+    bool pushToTile(int tx, int ty, Item it, int fromDir, int srcIdx, int lane = -1);
+    int clearBelt(int idx);      // items go back to the HQ warehouse; returns how many
+    int clearBeltLine(int idx);  // the belt and every belt connected to it
+    int clearAllBelts();
+    void updateFactory(float dt);
+    void updateMachine(int idx, float dt, float eff);
+    void updateBelt(int idx, float dt);
+    void updateInserter(int idx, float dt);
+    void outputMachine(int idx);
+    // ---- trains & economy
+    int trainOrderCost() const;
+    bool orderTrain(bool quiet = false);
+    void updateTrain(float dt);
+    void updateEconomy(float dt);
+    // ---- recruitment
+    bool recruit(int what); // 0 rifle squad, 1 MG team, 2 AT rifle team
+    bool buyTruck();
+    // ---- waves & battle
+    void planWave();
+    void updateWaves(float dt);
+    void spawnEnemy(int type, int waveNum = 0);
+    int enemiesLeft() const;
+    Unit& spawnPlayerInfantry(int what);
+    void spawnVehicle(const Design& d, float x, float y);
+    void updateBattle(float dt);
+    void fire(Unit& u, WeaponId w, Unit* tgt, int bIdx);
+    void damageUnit(Unit& t, const Unit& src, WeaponId w);
+    void killUnit(Unit& t, const std::string& why);
+    void crewCasualty(Unit& t, int partIdx);
+    void refreshCrew(Unit& t);
+    void onWaveCleared(int n);
+    // ---- top-level
+    void update(float dt);
+};
+
+float frand(std::mt19937& r, float a, float b);
+int defaultLimit(Item out);
+std::string fmtTime(float s);

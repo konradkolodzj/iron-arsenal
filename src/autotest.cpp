@@ -1,0 +1,804 @@
+// Scripted self-test: `iron_arsenal --autotest <dir>` builds a small factory through the
+// normal game API, fast-forwards the simulation, writes a log and PNG screenshots.
+#include <GLFW/glfw3.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "app.h"
+
+bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input);
+extern std::string g_capturePath;
+
+// ---------------------------------------------------------------- tiny PNG writer (stored deflate)
+static uint32_t crcTab[256];
+static void crcInit() {
+    for (uint32_t n = 0; n < 256; n++) {
+        uint32_t c = n;
+        for (int k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
+        crcTab[n] = c;
+    }
+}
+static uint32_t crc(const uint8_t* d, size_t n, uint32_t c = 0xffffffffu) {
+    for (size_t i = 0; i < n; i++) c = crcTab[(c ^ d[i]) & 0xff] ^ (c >> 8);
+    return c;
+}
+static void be32(std::vector<uint8_t>& v, uint32_t x) {
+    v.push_back(x >> 24); v.push_back(x >> 16); v.push_back(x >> 8); v.push_back(x);
+}
+static void chunk(FILE* f, const char* type, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> b;
+    be32(b, (uint32_t)data.size());
+    b.insert(b.end(), type, type + 4);
+    b.insert(b.end(), data.begin(), data.end());
+    uint32_t c = crc(b.data() + 4, b.size() - 4) ^ 0xffffffffu;
+    be32(b, c);
+    fwrite(b.data(), 1, b.size(), f);
+}
+void writePNG(const char* path, int w, int h, const std::vector<uint8_t>& rgbBottomUp) {
+    crcInit();
+    std::vector<uint8_t> raw;
+    raw.reserve((size_t)(w * 3 + 1) * h);
+    for (int y = h - 1; y >= 0; y--) {
+        raw.push_back(0);
+        raw.insert(raw.end(), rgbBottomUp.begin() + (size_t)y * w * 3, rgbBottomUp.begin() + (size_t)(y + 1) * w * 3);
+    }
+    std::vector<uint8_t> z = {0x78, 0x01};
+    size_t pos = 0;
+    uint32_t a1 = 1, a2 = 0;
+    for (uint8_t c : raw) { a1 = (a1 + c) % 65521; a2 = (a2 + a1) % 65521; }
+    while (pos < raw.size()) {
+        size_t n = std::min<size_t>(65535, raw.size() - pos);
+        z.push_back(pos + n == raw.size() ? 1 : 0);
+        z.push_back(n & 0xff); z.push_back(n >> 8);
+        z.push_back(~n & 0xff); z.push_back((~n >> 8) & 0xff);
+        z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + n);
+        pos += n;
+    }
+    be32(z, (a2 << 16) | a1);
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    fwrite(sig, 1, 8, f);
+    std::vector<uint8_t> ih;
+    be32(ih, w); be32(ih, h);
+    ih.push_back(8); ih.push_back(2); ih.push_back(0); ih.push_back(0); ih.push_back(0);
+    chunk(f, "IHDR", ih);
+    chunk(f, "IDAT", z);
+    chunk(f, "IEND", {});
+    fclose(f);
+}
+
+// ---------------------------------------------------------------- script
+static FILE* LOG = nullptr;
+#define LOGF(...) do { fprintf(LOG, __VA_ARGS__); fflush(LOG); } while (0)
+
+static void sim(App& a, GLFWwindow* win, Batch& batch, float seconds) {
+    int steps = (int)(seconds * 30);
+    for (int i = 0; i < steps; i++) {
+        a.g.update(1.0f / 30.0f);
+        if (i % 300 == 0) glfwPollEvents();
+    }
+    (void)win; (void)batch;
+}
+
+static void shot(App& a, GLFWwindow* win, Batch& batch, const std::string& dir, const char* name) {
+    for (int i = 0; i < 3; i++) frame(a, win, batch, 0.0f, false);
+    g_capturePath = dir + "/" + name;
+    frame(a, win, batch, 0.0f, false);
+    g_capturePath.clear();
+    LOGF("screenshot %s\n", name);
+}
+
+// The scripted layouts were written for the old 74x46 map; the map grew by 6 tiles each way.
+// Everything east of the rail (x > 4) moves 6 tiles east, everything 6 tiles south.
+static int SX(int x) { return x > 4 ? x + 6 : x; }
+static int SY(int y) { return y + 6; }
+static void belt(Game& g, int x0, int y0, int x1, int y1, int dir) {
+    x0 = SX(x0); x1 = SX(x1); y0 = SY(y0); y1 = SY(y1);
+    int dx = x1 > x0 ? 1 : (x1 < x0 ? -1 : 0), dy = y1 > y0 ? 1 : (y1 < y0 ? -1 : 0);
+    int x = x0, y = y0;
+    while (true) {
+        if (g.place(B_BELT, x, y, dir) < 0) LOGF("  !! belt failed at %d,%d\n", x, y);
+        if (x == x1 && y == y1) break;
+        x += dx; y += dy;
+    }
+}
+static int recipeOut(Item out) {
+    for (int i = 0; i < (int)RECIPES.size(); i++) if (RECIPES[i].out == out) return i;
+    return -1;
+}
+static int mustPlace(Game& g, BType t, int x, int y, int dir = 0) {
+    x = SX(x); y = SY(y);
+    std::string why;
+    if (!g.canPlace(t, x, y, dir, &why)) { LOGF("  !! cannot place %s at %d,%d: %s\n", BDEFS[t].name, x, y, why.c_str()); return -1; }
+    return g.place(t, x, y, dir);
+}
+static void dumpFactory(Game& g) {
+    LOGF("  t=%.0fs money=%d workers=%d/%d eff=%.2f train=%d\n", g.time, g.money, g.workers, g.workersNeeded(), g.workEff(), g.train.state);
+    for (auto& b : g.buildings) {
+        if (!b.alive || b.type == B_BELT) continue;
+        LOGF("  %-22s @%2d,%2d %-26s", BDEFS[b.type].name, b.x, b.y, b.status.c_str());
+        for (int i = 1; i < I_COUNT; i++) if (b.in[i]) LOGF(" in[%s]=%d", ITEMS[i].name, b.in[i]);
+        for (int i = 1; i < I_COUNT; i++) if (b.out[i]) LOGF(" out[%s]=%d", ITEMS[i].name, b.out[i]);
+        LOGF(" eff=%.2f\n", b.prodEff);
+    }
+    int onBelts = 0;
+    for (auto& b : g.buildings) if (b.alive && b.type == B_BELT) onBelts += b.beltCount();
+    LOGF("  items on belts: %d   HQ stock:", onBelts);
+    for (int i = 1; i < I_COUNT; i++) if (g.stock[i]) LOGF(" %s=%d", ITEMS[i].name, g.stock[i]);
+    LOGF("\n");
+}
+static void dumpUnits(Game& g) {
+    int p = 0, e = 0;
+    for (auto& u : g.units) (u.team == 0 ? p : e)++;
+    LOGF("  units: player %d, enemy %d\n", p, e);
+    for (auto& u : g.units) LOGF("    [%d] %-24s hp %.0f/%.0f men %d at %.1f,%.1f\n", u.team, u.name.c_str(), u.hp, u.maxHp, u.men, u.x, u.y);
+}
+
+void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
+    std::string dir = dirC;
+    LOG = fopen((dir + "/autotest.log").c_str(), "w");
+    if (!LOG) return;
+    // 1. menu
+    a.screen = SCR_MENU;
+    shot(a, win, batch, dir, "01_menu.png");
+
+    // 2. build a carbine factory exactly as a player would
+    a.startGame(F_GERMANY);
+    a.showHelp = false;
+    Game& g = a.g;
+    LOGF("== building factory\n");
+    int pOre = mustPlace(g, B_PLATFORM, 2, 4), pCoal = mustPlace(g, B_PLATFORM, 2, 8), pWood = mustPlace(g, B_PLATFORM, 2, 12);
+    if (pOre >= 0) g.buildings[pOre].filter = I_ORE;
+    if (pCoal >= 0) g.buildings[pCoal].filter = I_COAL;
+    if (pWood >= 0) g.buildings[pWood].filter = I_WOOD;
+    mustPlace(g, B_FURNACE, 10, 5);
+    belt(g, 4, 4, 9, 4, 0); belt(g, 10, 4, 10, 4, 1);              // ore -> furnace (from the north)
+    belt(g, 4, 8, 9, 8, 0); belt(g, 10, 8, 10, 7, 3);              // coal -> furnace (from the south)
+    int shop = mustPlace(g, B_MACHINESHOP, 16, 5);
+    if (shop >= 0) g.buildings[shop].recipe = recipeOut(I_RBARREL);
+    belt(g, 12, 5, 15, 5, 0);                                      // steel -> machine shop
+    mustPlace(g, B_WOODSHOP, 10, 12);
+    belt(g, 4, 12, 9, 12, 0);                                      // timber -> woodshop
+    mustPlace(g, B_SMALLARMS, 16, 10);
+    belt(g, 16, 7, 16, 9, 1);                                      // barrels -> small arms
+    belt(g, 12, 12, 15, 12, 0); belt(g, 16, 12, 16, 12, 3);        // stocks -> small arms
+    belt(g, 18, 10, 36, 10, 0); belt(g, 37, 10, 37, 17, 1);        // carbines -> HQ
+    g.trainRepeat = true;
+    g.orderTrain();
+    dumpFactory(g);
+
+    sim(a, win, batch, 90);
+    LOGF("== after 90s\n");
+    dumpFactory(g);
+    a.cam.zoom = 0.95f;
+    a.cam.centerOn(23, 14);
+    a.selB = shop;
+    shot(a, win, batch, dir, "02_factory.png");
+    a.selB = -1;
+
+    sim(a, win, batch, 210);
+    LOGF("== after 300s\n");
+    dumpFactory(g);
+    a.cam.zoom = 0.55f;
+    a.cam.centerOn(36, 24);
+    a.showLogistics = true;
+    shot(a, win, batch, dir, "03_overview.png");
+    a.showLogistics = false;
+
+    // 3. recruit and fight wave 1
+    int rec = 0;
+    while (g.stock[I_RIFLE] >= 5 && g.recruit(0)) rec++;
+    LOGF("== recruited %d squads\n", rec);
+    while (!g.wave.active() && g.time < 2000) sim(a, win, batch, 1);
+    LOGF("== wave %d started at t=%.0f\n", g.wave.number - 1, g.time);
+    sim(a, win, batch, 40);
+    a.cam.zoom = 1.1f;
+    a.cam.centerOn(58, 26);
+    shot(a, win, batch, dir, "04_wave1.png");
+    dumpUnits(g);
+    for (int i = 0; i < 240 && g.wavesSurvived < 1; i++) sim(a, win, batch, 1);
+    LOGF("== wave 1 done=%d at t=%.0f, money %d, gameOver=%d\n", g.wavesSurvived >= 1, g.time, g.money, g.gameOver);
+    dumpUnits(g);
+
+    // 4. armour battle: unlock everything, field AT guns + a tank against armour
+    LOGF("== armour test\n");
+    g.tech.gunTier = 5; g.tech.medium = g.tech.heavy = g.tech.cast = g.tech.large = g.tech.wide = g.tech.torsion = g.tech.halftrack = true;
+    Design pak = g.designs[0];
+    pak.gun = 4; pak.name = "7.5 cm PaK 40";
+    g.trucks = 2;
+    g.spawnVehicle(pak, 54, 20); g.spawnVehicle(pak, 54, 32);
+    g.spawnVehicle(g.designs[3], 53, 26);
+    g.spawnVehicle(g.designs[2], 52, 29);
+    for (auto& u : g.units) if (u.team == 0 && u.kind != UK_INF) { u.hasMove = false; }
+    g.units[g.units.size() - 4].x = 56; g.units[g.units.size() - 4].y = 20;
+    g.units[g.units.size() - 3].x = 56; g.units[g.units.size() - 3].y = 32;
+    g.spawnEnemy(E_MED1); g.spawnEnemy(E_MED1); g.spawnEnemy(E_LIGHT); g.spawnEnemy(E_ARMCAR);
+    for (int i = 0; i < 4; i++) g.spawnEnemy(E_INF);
+    sim(a, win, batch, 14);
+    a.cam.zoom = 1.25f;
+    a.cam.centerOn(60, 25);
+    for (auto& u : g.units) if (u.team == 0 && u.kind == UK_VEHICLE) { u.selected = true; break; }
+    shot(a, win, batch, dir, "05_armour.png");
+    dumpUnits(g);
+    for (int i = 0; i < 90; i++) {
+        sim(a, win, batch, 1);
+        bool any = false;
+        for (auto& u : g.units) if (u.team == 1) any = true;
+        if (!any) break;
+    }
+    LOGF("== armour test result t=%.0f\n", g.time);
+    dumpUnits(g);
+    for (auto& u : g.units) u.selected = false;
+
+    // 5. assembly hall + inserter
+    LOGF("== assembly + inserter test\n");
+    g.money += 5000;
+    int hall = mustPlace(g, B_ASSEMBLY, 24, 24);
+    if (hall >= 0) {
+        g.buildings[hall].design = 0; // AT gun
+        g.update(0.01f);
+        Building& h = g.buildings[hall];
+        LOGF("  hall need:");
+        for (int i = 1; i < I_COUNT; i++) if (h.need[i]) LOGF(" %s=%d", ITEMS[i].name, h.need[i]);
+        LOGF("  valid=%d\n", h.designValid);
+        for (int i = 1; i < I_COUNT; i++) h.in[i] = h.need[i];
+        g.workers += 20; // fully staff it so the timing is predictable
+        int before = g.nextUnitId;
+        sim(a, win, batch, 25);
+        LOGF("  vehicles spawned by hall: %d (status %s)\n", g.nextUnitId - before, g.buildings[hall].status.c_str());
+    }
+    int ws = mustPlace(g, B_WOODSHOP, 24, 30);
+    belt(g, 20, 28, 27, 28, 0);
+    mustPlace(g, B_INSERTER, 24, 29, 1); // takes from the belt at (24,28), drops into the woodshop at (24,30)
+    for (int k = 0; k < 4; k++) { g.beltInsert(*g.bAt(SX(20), SY(28)), k & 1, I_WOOD, 0.0f); sim(a, win, batch, 0.6f); }
+    sim(a, win, batch, 10);
+    if (ws >= 0) LOGF("  woodshop via inserter: in wood=%d out stocks=%d\n", g.buildings[ws].in[I_WOOD], g.buildings[ws].out[I_STOCK]);
+
+    // 5b. two-lane belts: coal side-loaded from the north, steel from the south, then round a corner
+    {
+        LOGF("== two-lane belts\n");
+        belt(g, 20, 38, 29, 38, 0);  // main line east
+        belt(g, 30, 38, 30, 41, 1);  // turns south at the end (a curve: lanes are kept)
+        belt(g, 22, 36, 22, 37, 1);  // feeder from the north side
+        belt(g, 25, 40, 25, 39, 3);  // feeder from the south side
+        Building* nf = g.bAt(SX(22), SY(36));
+        Building* sf = g.bAt(SX(25), SY(40));
+        for (int k = 0; k < 30 && nf && sf; k++) {
+            if (g.beltCanEnter(*nf, 0, 0.0f)) g.beltInsert(*nf, 0, I_COAL, 0.0f);
+            if (g.beltCanEnter(*sf, 1, 0.0f)) g.beltInsert(*sf, 1, I_STEEL, 0.0f);
+            sim(a, win, batch, 0.5f);
+        }
+        sim(a, win, batch, 8);
+        int bad = 0, n[2][2] = {{0, 0}, {0, 0}}; // [lane][coal, steel]
+        for (int y = 38; y <= 41; y++) {
+            Building* b = g.bAt(SX(30), SY(y));
+            if (!b) continue;
+            for (int l = 0; l < 2; l++)
+                for (auto& it : b->lane[l]) {
+                    if (it.item == I_COAL) n[l][0]++;
+                    else if (it.item == I_STEEL) n[l][1]++;
+                    else bad++;
+                }
+        }
+        int main0 = 0, main1 = 0;
+        for (int x = 20; x <= 29; x++)
+            if (Building* b = g.bAt(SX(x), SY(38))) { main0 += (int)b->lane[0].size(); main1 += (int)b->lane[1].size(); }
+        LOGF("  after the corner: left lane coal=%d steel=%d | right lane coal=%d steel=%d | other=%d\n", n[0][0], n[0][1], n[1][0], n[1][1], bad);
+        LOGF("  main line: left lane %d items, right lane %d items\n", main0, main1);
+        LOGF("  lanes %s\n", (n[0][0] > 0 && n[1][1] > 0 && n[0][1] == 0 && n[1][0] == 0) ? "OK (coal left, steel right)" : "WRONG");
+        a.cam.zoom = 3.0f;
+        a.cam.centerOn((float)SX(26), (float)SY(39));
+        shot(a, win, batch, dir, "05b_lanes.png");
+        int coal0 = g.stock[I_COAL], steel0 = g.stock[I_STEEL];
+        int i0 = g.at(SX(24), SY(38));
+        int cleared = g.clearBeltLine(i0);
+        int left = 0;
+        for (int y = 36; y <= 41; y++)
+            for (int x = 20; x <= 30; x++)
+                if (Building* b = g.bAt(SX(x), SY(y))) if (b->type == B_BELT) left += b->beltCount();
+        LOGF("  clear line: %d items to the HQ (coal +%d, steel +%d), %d left on these belts\n", cleared,
+             g.stock[I_COAL] - coal0, g.stock[I_STEEL] - steel0, left);
+    }
+
+    // 6. design bureau
+    a.showDesign = true;
+    a.designSel = 3;
+    a.cam.zoom = 0.8f;
+    a.cam.centerOn(30, 28);
+    shot(a, win, batch, dir, "06_design.png");
+    a.designSel = 0;
+    g.designs[0].gun = 4;
+    shot(a, win, batch, dir, "07_design_atgun.png");
+    a.showDesign = false;
+    LOGF("== done. gameOver=%d\n", g.gameOver);
+    fclose(LOG);
+}
+
+// ================================================================ playtest bot
+// `iron_arsenal --playtest <dir> [su]` plays a full game with a fixed build order and logs
+// economy + wave outcomes. It is a deliberately simple player: a lower bound for balance.
+#include <functional>
+#include <map>
+#include <set>
+
+struct BotStep {
+    int cost;
+    const char* name;
+    std::function<void(Game&)> fn;
+};
+
+static void countUnits(Game& g, int& squads, int& men, int& guns, int& veh, int& enemies) {
+    squads = men = guns = veh = enemies = 0;
+    for (auto& u : g.units) {
+        if (u.team == 1) { enemies++; continue; }
+        if (u.kind == UK_INF) { squads++; men += u.men; }
+        else if (u.kind == UK_ATGUN) guns++;
+        else veh++;
+    }
+}
+
+void runPlaytest(App& a, GLFWwindow* win, Batch& batch, const char* dirC, Faction f) {
+    std::string dir = dirC;
+    LOG = fopen((dir + (f == F_GERMANY ? "/playtest_de.log" : "/playtest_su.log")).c_str(), "w");
+    if (!LOG) return;
+    a.startGame(f);
+    a.showHelp = false;
+    Game& g = a.g;
+    auto setRecipe = [&](int idx, Item out) {
+        if (idx < 0) return;
+        g.buildings[idx].recipe = recipeOut(out);
+        g.buildings[idx].limit = defaultLimit(out);
+    };
+
+    // Layout idea (what a sensible player does): a dedicated steel lane with inserters, which backs
+    // up when full; finished parts are collected into the HQ warehouse; the assembly hall and gun
+    // works draw from the HQ through inserters; stock limits stop overproduction.
+    std::vector<BotStep> plan;
+    plan.push_back({1050, "rifle line", [&](Game& g) {
+        int p;
+        p = mustPlace(g, B_PLATFORM, 2, 4); if (p >= 0) g.buildings[p].filter = I_ORE;
+        p = mustPlace(g, B_PLATFORM, 2, 8); if (p >= 0) g.buildings[p].filter = I_COAL;
+        p = mustPlace(g, B_PLATFORM, 2, 12); if (p >= 0) g.buildings[p].filter = I_WOOD;
+        mustPlace(g, B_FURNACE, 10, 5);
+        belt(g, 4, 4, 9, 4, 0); belt(g, 10, 4, 10, 4, 1);
+        belt(g, 4, 8, 9, 8, 0); belt(g, 10, 8, 10, 7, 3);
+        setRecipe(mustPlace(g, B_MACHINESHOP, 16, 5), I_RBARREL);
+        belt(g, 12, 5, 15, 5, 0);
+        mustPlace(g, B_WOODSHOP, 10, 12);
+        belt(g, 4, 12, 9, 12, 0);
+        mustPlace(g, B_SMALLARMS, 16, 10);
+        belt(g, 16, 7, 16, 9, 1);
+        belt(g, 12, 12, 15, 12, 0); belt(g, 16, 12, 16, 12, 3);
+        belt(g, 18, 10, 36, 10, 0); belt(g, 37, 10, 37, 17, 1);
+        g.trainOrder = {{I_ORE, 2}, {I_COAL, 2}, {I_WOOD, 1}};
+        g.trainRepeat = true;
+    }});
+    plan.push_back({520, "furnace 2 + steel lane", [&](Game& g) {
+        int p;
+        p = mustPlace(g, B_PLATFORM, 2, 16); if (p >= 0) g.buildings[p].filter = I_ORE;
+        p = mustPlace(g, B_PLATFORM, 2, 20); if (p >= 0) g.buildings[p].filter = I_COAL;
+        mustPlace(g, B_FURNACE, 10, 17);
+        belt(g, 4, 16, 9, 16, 0); belt(g, 10, 16, 10, 16, 1);
+        belt(g, 4, 20, 9, 20, 0); belt(g, 10, 20, 10, 19, 3);
+        belt(g, 12, 18, 32, 18, 0); // steel lane, ends in the gun works
+        g.trainOrder = {{I_ORE, 3}, {I_COAL, 3}, {I_WOOD, 1}};
+    }});
+    plan.push_back({290, "machine shop (mech) + parts belt", [&](Game& g) {
+        setRecipe(mustPlace(g, B_MACHINESHOP, 18, 15), I_MECH);
+        mustPlace(g, B_INSERTER, 18, 17, 3);
+        mustPlace(g, B_INSERTER, 19, 14, 3);
+        belt(g, 14, 13, 36, 13, 0); // parts belt, side-loads into the carbine belt -> HQ
+    }});
+    plan.push_back({400, "trenches", [&](Game& g) {
+        for (int k = 0; k < 8; k++) { mustPlace(g, B_TRENCH, 45, 12 + 2 * k); mustPlace(g, B_TRENCH, 46, 13 + 2 * k); }
+    }});
+
+    plan.push_back({590, "gun works", [&](Game& g) {
+        int gw = mustPlace(g, B_GUNWORKS, 33, 18);
+        if (gw >= 0) setRecipe(gw, gunItem(std::min(g.tech.gunTier, 4)));
+        mustPlace(g, B_INSERTER, 36, 18, 0); // barrels -> HQ
+        mustPlace(g, B_INSERTER, 36, 19, 2); // HQ -> gun works (mechanical parts)
+    }});
+    plan.push_back({290, "rolling mill", [&](Game& g) {
+        setRecipe(mustPlace(g, B_ROLLING, 14, 15), I_PLATE);
+        mustPlace(g, B_INSERTER, 14, 17, 3);
+        mustPlace(g, B_INSERTER, 15, 14, 3);
+    }});
+    plan.push_back({340, "rubber + wheel shop", [&](Game& g) {
+        int p = mustPlace(g, B_PLATFORM, 2, 22); if (p >= 0) g.buildings[p].filter = I_RUBBER;
+        belt(g, 4, 22, 21, 22, 0); belt(g, 22, 22, 22, 22, 3);
+        setRecipe(mustPlace(g, B_WHEELSHOP, 22, 20), I_WHEEL);
+        mustPlace(g, B_INSERTER, 22, 19, 1);
+        belt(g, 24, 21, 36, 21, 0); belt(g, 37, 21, 37, 21, 3);
+        g.trainOrder = {{I_ORE, 3}, {I_COAL, 3}, {I_WOOD, 1}, {I_RUBBER, 1}};
+    }});
+    plan.push_back({790, "assembly hall (AT guns)", [&](Game& g) {
+        int h = mustPlace(g, B_ASSEMBLY, 37, 22);
+        if (h >= 0) g.buildings[h].design = 0;
+        mustPlace(g, B_INSERTER, 38, 21, 1);
+        mustPlace(g, B_INSERTER, 39, 21, 1);
+    }});
+
+    size_t next = 0;
+    std::set<int> placed;
+    int trenchIdx = 0, gunIdx = 0;
+    float botT = 0, logT = 0;
+    long trainSpent = 0;
+    std::map<int, float> waveStart;
+    std::map<int, int> waveMen, waveGuns;
+    int lastLaunched = 0, lastCleared = 0;
+    bool shotFactory = false, shotBattle = false;
+    float hqMax = BDEFS[B_HQ].hp;
+    auto hqHp = [&]() { for (auto& b : g.buildings) if (b.alive && b.type == B_HQ) return b.hp; return 0.0f; };
+
+    LOGF("faction %s\n", factionName(f));
+    while (g.time < 100 * 60 && !g.gameOver && g.wavesSurvived < 14) {
+        std::vector<int> intelBefore = g.wave.intel;
+        int trainStateBefore = g.train.state;
+        sim(a, win, batch, 1.0f);
+        if (trainStateBefore == 0 && g.train.state != 0) {
+            trainSpent += 40;
+            for (auto& w : g.train.wagons) trainSpent += ITEMS[w.first].importPrice * ITEMS[w.first].wagonCap;
+        }
+        botT += 1; logT += 1;
+        int sq, men, guns, veh, en;
+        countUnits(g, sq, men, guns, veh, en);
+        if (botT >= 5) {
+            botT = 0;
+            if (next < plan.size() && g.money >= plan[next].cost + 60) {
+                int m0 = g.money;
+                plan[next].fn(g);
+                LOGF("[%s] BUILD %s (spent %d)\n", fmtTime(g.time).c_str(), plan[next].name, m0 - g.money);
+                next++;
+            }
+            int miss = g.workersNeeded() - g.workers;
+            if (miss > 0 && g.money >= miss * 8 + 40) { g.money -= miss * 8; g.workers += miss; }
+            int wantSq = 4 + g.wavesSurvived;
+            int reserve = next < plan.size() ? plan[next].cost / 2 : 100;
+            // armour announced or on the field: switch the small arms shop to AT rifles for a while
+            bool armour = false;
+            for (int e : g.wave.intel) if (ENEMIES[e].vehicle) armour = true;
+            for (auto& u : g.units) if (u.alive && u.team == 1 && u.kind != UK_INF) armour = true;
+            int atTeams = 0;
+            for (auto& u : g.units) if (u.alive && u.team == 0 && u.kind == UK_INF && u.w1 == W_ATRIFLE) atTeams++;
+            int wantAT = armour ? 3 + g.wavesSurvived / 2 : 0;
+            for (int i = 0; i < (int)g.buildings.size(); i++) {
+                auto& b = g.buildings[i];
+                if (!b.alive || b.type != B_SMALLARMS) continue;
+                bool onAT = RECIPES[b.recipe].out == I_ATRIFLE;
+                Item want = (atTeams + g.stock[I_ATRIFLE] < wantAT && g.stock[I_RIFLE] >= (onAT ? 2 : 12)) ? I_ATRIFLE : I_RIFLE;
+                if (RECIPES[b.recipe].out != want) {
+                    setRecipe(i, want);
+                    LOGF("[%s] small arms -> %s\n", fmtTime(g.time).c_str(), want == I_ATRIFLE ? "AT rifles" : "carbines");
+                }
+            }
+            // a sensible player stops building guns once their crews eat the budget
+            int netNow = g.incomePerMin() - g.upkeepPerMin();
+            for (auto& b : g.buildings)
+                if (b.alive && b.type == B_ASSEMBLY && !b.working) {
+                    if (b.design >= 0 && netNow < 25 && g.money < 1500) b.design = -1;
+                    else if (b.design < 0 && (netNow >= 45 || g.money >= 1500)) b.design = 0;
+                }
+            bool soon = g.wave.timer < 100 || g.wave.active();
+            if (sq < 2) soon = true;
+            while (soon && atTeams < wantAT && g.stock[I_ATRIFLE] >= 1 && g.stock[I_RIFLE] >= 1 && g.money >= 60) { g.recruit(2); atTeams++; LOGF("[%s] recruited AT rifle team (%d)\n", fmtTime(g.time).c_str(), atTeams); }
+            while (soon && sq < wantSq && g.stock[I_RIFLE] >= 5 && g.money >= 60 + (g.wave.timer < 100 || g.wave.active() ? 0 : reserve)) { g.recruit(0); sq++; }
+            if (g.trucks < std::min(guns + 1, 5) && g.money > 600 && next >= plan.size()) g.buyTruck();
+            int tier = std::min(g.tech.gunTier, 4);
+            if (g.designs[0].gun != tier) {
+                g.designs[0].gun = tier;
+                g.designs[0].name = gunDesignName(tier, f);
+                g.designs[0].shield = 8;
+                for (int i = 0; i < (int)g.buildings.size(); i++)
+                    if (g.buildings[i].alive && g.buildings[i].type == B_GUNWORKS) { setRecipe(i, gunItem(tier)); g.buildings[i].in.fill(0); g.buildings[i].prodEff = 0.6f; }
+                LOGF("[%s] AT gun design now uses %s\n", fmtTime(g.time).c_str(), gunName(tier, f));
+            }
+            if (g.stock[I_STEEL] > 100) { g.money += (g.stock[I_STEEL] - 100) * ITEMS[I_STEEL].sellPrice; g.stock[I_STEEL] = 100; }
+            bool haveTrench = next >= 4;
+            for (auto& u : g.units) {
+                if (u.team != 0 || placed.count(u.id) || u.hasMove) continue;
+                if (u.kind == UK_INF && haveTrench) {
+                    // first free trench, filling the line from the centre out
+                    static const int ord[8] = {4, 3, 5, 2, 6, 1, 7, 0};
+                    for (int k = 0; k < 16; k++) {
+                        float tx = (k % 2 ? 52.5f : 51.5f), ty = (k % 2 ? 19.5f : 18.5f) + 2 * ord[k / 2];
+                        bool taken = false;
+                        for (auto& o : g.units)
+                            if (o.alive && o.team == 0 && o.id != u.id && placed.count(o.id)) {
+                                float px = o.hasMove ? o.mx : o.postX, py = o.hasMove ? o.my : o.postY;
+                                if (std::fabs(px - tx) < 0.6f && std::fabs(py - ty) < 0.6f) taken = true;
+                            }
+                        if (taken) continue;
+                        u.mx = tx; u.my = ty;
+                        u.hasMove = true; placed.insert(u.id);
+                        break;
+                    }
+                    trenchIdx++;
+                } else if (u.kind == UK_ATGUN) {
+                    static const float ys[] = {20, 16, 24, 12, 28, 18, 22, 14, 26, 10, 30};
+                    u.mx = 49.5f; u.my = ys[gunIdx++ % 11] + 6.5f;
+                    u.hasMove = true; placed.insert(u.id);
+                }
+            }
+        }
+        // wave bookkeeping
+        if (g.wave.number - 1 > lastLaunched) {
+            lastLaunched = g.wave.number - 1;
+            waveStart[lastLaunched] = g.time;
+            waveMen[lastLaunched] = men; waveGuns[lastLaunched] = guns;
+            std::map<int, int> c;
+            for (int e : intelBefore) c[e]++;
+            std::string comp;
+            for (auto& kv : c) comp += std::to_string(kv.second) + "x " + enemyName(kv.first, g.enemyFaction) + ", ";
+            LOGF("[%s] WAVE %d attacks: %s\n", fmtTime(g.time).c_str(), lastLaunched, comp.c_str());
+            LOGF("         defenders: %d squads (%d men), %d AT guns (%s), %d vehicles | money %d | %d enemies already on field\n", sq,
+                 men, guns, guns ? gunName(g.designs[0].gun, f) : "-", veh, g.money, en);
+        }
+        while (g.wavesSurvived > lastCleared) {
+            lastCleared++;
+            LOGF("[%s] WAVE %d beaten after %.0fs. Men %d->%d, AT guns %d->%d, HQ %.0f%%\n", fmtTime(g.time).c_str(), lastCleared,
+                 g.time - waveStart[lastCleared], waveMen[lastCleared], men, waveGuns[lastCleared], guns, 100 * hqHp() / hqMax);
+        }
+        if (g.wave.active() && !shotBattle && lastLaunched >= 6 && g.time - waveStart[lastLaunched] > 35) {
+            shotBattle = true;
+            a.cam.zoom = 0.9f; a.cam.centerOn(54, 26);
+            shot(a, win, batch, dir, f == F_GERMANY ? "pt_battle_de.png" : "pt_battle_su.png");
+        }
+        if (logT >= 60) {
+            logT = 0;
+            LOGF("[%s] money %5d net %+4d/min trains %ld | workers %d/%d | steel %d rifles %d guns %d plate %d mech %d wheels %d | ATg %d | %d sq %d men %d guns | HQ: plate %d mech %d wheel %d gun %d | en %d\n",
+                 fmtTime(g.time).c_str(), g.money, g.incomePerMin() - g.upkeepPerMin(), trainSpent, g.workers, g.workersNeeded(),
+                 g.produced[I_STEEL], g.produced[I_RIFLE], g.produced[I_GUN1] + g.produced[I_GUN2] + g.produced[I_GUN3] + g.produced[I_GUN4],
+                 g.produced[I_PLATE], g.produced[I_MECH], g.produced[I_WHEEL], g.vehiclesBuilt, sq, men, guns, g.stock[I_PLATE],
+                 g.stock[I_MECH], g.stock[I_WHEEL], g.stock[I_GUN1] + g.stock[I_GUN2] + g.stock[I_GUN3] + g.stock[I_GUN4], en);
+        }
+        if (!shotFactory && g.time > 25 * 60) {
+            shotFactory = true;
+            a.cam.zoom = 0.62f; a.cam.centerOn(28, 22);
+            shot(a, win, batch, dir, f == F_GERMANY ? "pt_factory_de.png" : "pt_factory_su.png");
+        }
+    }
+    LOGF("END t=%s nextWave=%d gameOver=%d survived=%d money=%d\n", fmtTime(g.time).c_str(), g.wave.number, g.gameOver, g.wavesSurvived, g.money);
+    for (int i = 0; i < (int)g.buildings.size(); i++) {
+        auto& b = g.buildings[i];
+        if (b.alive && isMachine(b.type)) LOGF("  %-20s @%d,%d %s eff %.2f\n", BDEFS[b.type].name, b.x, b.y, b.status.c_str(), b.prodEff);
+    }
+    for (auto& m : g.log) LOGF("  msg: %s\n", m.text.c_str());
+    fclose(LOG);
+}
+
+// ================================================================ combat duels
+// `iron_arsenal --duel <dir>`: isolated fights, repeated, to measure balance.
+static Unit& addEnemy(Game& g, int type, float x, float y) {
+    g.spawnEnemy(type, 99);
+    Unit& u = g.units.back();
+    u.x = x; u.y = y;
+    return u;
+}
+void runDuel(App& a, const char* dirC, Faction pf) {
+    std::string dir = dirC;
+    LOG = fopen((dir + (pf == F_GERMANY ? "/duel.log" : "/duel_su.log")).c_str(), "w");
+    if (!LOG) return;
+    struct Setup { const char* name; std::function<void(Game&)> fn; };
+    auto squads = [](Game& g, int n, float x) {
+        for (int i = 0; i < n; i++) { Unit& u = g.spawnPlayerInfantry(0); u.x = x; u.y = 18.0f + i * 1.5f; u.hasMove = false; }
+    };
+    auto atguns = [](Game& g, int n, int tier, float x) {
+        Design d = g.designs[0]; d.gun = tier; d.shield = 8;
+        for (int i = 0; i < n; i++) { g.spawnVehicle(d, x, 18.0f + i * 2.0f); Unit& u = g.units.back(); u.hasMove = false; }
+    };
+    std::vector<Setup> setups = {
+        {"4 squads vs 3 squads", [&](Game& g) { squads(g, 4, 46); for (int i = 0; i < 3; i++) addEnemy(g, E_INF, 60, 18.0f + i * 1.5f); }},
+        {"3 squads vs 3 squads", [&](Game& g) { squads(g, 3, 46); for (int i = 0; i < 3; i++) addEnemy(g, E_INF, 60, 18.0f + i * 1.5f); }},
+        {"3 squads in trenches vs 4 squads", [&](Game& g) {
+             for (int i = 0; i < 3; i++) { g.place(B_TRENCH, 52, 24 + i * 2, 0, true); }
+             for (int i = 0; i < 3; i++) { Unit& u = g.spawnPlayerInfantry(0); u.x = 46.5f; u.y = 18.5f + i * 2; u.hasMove = false; }
+             for (int i = 0; i < 4; i++) addEnemy(g, E_INF, 60, 17.0f + i * 1.5f); }},
+        {"4 squads + MG vs 4 squads + MG", [&](Game& g) { squads(g, 4, 46); { Unit& u = g.spawnPlayerInfantry(1); u.x = 46; u.y = 24; u.hasMove = false; }
+             for (int i = 0; i < 4; i++) addEnemy(g, E_INF, 60, 18.0f + i * 1.5f); addEnemy(g, E_MG, 61, 20); }},
+        {"2 PaK I + 3 squads vs armoured car + 3 inf", [&](Game& g) { atguns(g, 2, 1, 44); squads(g, 3, 46); addEnemy(g, E_ARMCAR, 60, 20); for (int i = 0; i < 3; i++) addEnemy(g, E_INF, 61, 18.0f + i * 1.5f); }},
+        {"3 AT-rifle teams + 3 squads vs armoured car + 3 inf", [&](Game& g) { for (int i = 0; i < 3; i++) { Unit& u = g.spawnPlayerInfantry(2); u.x = 45; u.y = 17.0f + i * 2.5f; u.hasMove = false; }
+             squads(g, 3, 46); addEnemy(g, E_ARMCAR, 60, 20); for (int i = 0; i < 3; i++) addEnemy(g, E_INF, 61, 18.0f + i * 1.5f); }},
+        {"3 AT-rifle teams + 4 squads vs light tank + 4 inf", [&](Game& g) { for (int i = 0; i < 3; i++) { Unit& u = g.spawnPlayerInfantry(2); u.x = 45; u.y = 17.0f + i * 2.5f; u.hasMove = false; }
+             squads(g, 4, 46); addEnemy(g, E_LIGHT, 60, 20); for (int i = 0; i < 4; i++) addEnemy(g, E_INF, 61, 17.0f + i * 1.5f); }},
+        {"2 PaK II + 4 squads vs 2 light tanks + 4 inf", [&](Game& g) { atguns(g, 2, 2, 44); squads(g, 4, 46); addEnemy(g, E_LIGHT, 60, 18); addEnemy(g, E_LIGHT, 60, 22); for (int i = 0; i < 4; i++) addEnemy(g, E_INF, 61, 17.0f + i * 1.5f); }},
+        {"3 PaK IV + 5 squads vs 3 T-34/Pz III + 5 inf", [&](Game& g) { atguns(g, 3, 4, 44); squads(g, 5, 46); for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); for (int i = 0; i < 5; i++) addEnemy(g, E_INF, 61, 16.0f + i * 1.5f); }},
+        {"3 Pz III-ish tanks vs 3 T-34/76", [&](Game& g) { for (int i = 0; i < 3; i++) { g.spawnVehicle(g.designs[3], 44, 16.0f + i * 3); g.units.back().hasMove = false; }
+             for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); }},
+        {"3 medium tanks (gun IV, 60mm) vs 3 T-34/76", [&](Game& g) { Design d = g.designs[3]; d.gun = 4; d.bp.thick[PL_UFP] = 60; d.bp.thick[PL_TF] = 60; d.bp.turret = TB_CAST;
+             for (int i = 0; i < 3; i++) { g.spawnVehicle(d, 44, 16.0f + i * 3); g.units.back().hasMove = false; }
+             for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); }},
+        {"5 PaK IV + 6 squads (trenches) vs 2 heavy+2 med2+6 inf", [&](Game& g) {
+             for (int i = 0; i < 6; i++) { g.place(B_TRENCH, 52, 20 + i * 2, 0, true); Unit& u = g.spawnPlayerInfantry(0); u.x = 46.5f; u.y = 14.5f + i * 2; u.hasMove = false; }
+             atguns(g, 5, 4, 43); addEnemy(g, E_HEAVY, 60, 17); addEnemy(g, E_HEAVY, 60, 23); addEnemy(g, E_MED2, 61, 20); addEnemy(g, E_MED2, 61, 14); for (int i = 0; i < 6; i++) addEnemy(g, E_INF, 62, 15.0f + i * 1.5f); }},
+        {"5 PaK V + 6 squads (trenches) vs 2 heavy+2 med2+6 inf", [&](Game& g) {
+             for (int i = 0; i < 6; i++) { g.place(B_TRENCH, 52, 20 + i * 2, 0, true); Unit& u = g.spawnPlayerInfantry(0); u.x = 46.5f; u.y = 14.5f + i * 2; u.hasMove = false; }
+             atguns(g, 5, 5, 43); addEnemy(g, E_HEAVY, 60, 17); addEnemy(g, E_HEAVY, 60, 23); addEnemy(g, E_MED2, 61, 20); addEnemy(g, E_MED2, 61, 14); for (int i = 0; i < 6; i++) addEnemy(g, E_INF, 62, 15.0f + i * 1.5f); }},
+    };
+    extern int g_armourHits[2][3];
+    for (auto& s : setups) {
+        int wins = 0, trials = 12;
+        std::memset(g_armourHits, 0, sizeof g_armourHits);
+        float tsum = 0, survP = 0, survE = 0;
+        for (int t = 0; t < trials; t++) {
+            a.startGame(pf);
+            Game& g = a.g;
+            g.rng.seed(1000 + t * 77);
+            g.units.clear();
+            g.wave.timer = 1e9f;
+            s.fn(g);
+            for (auto& u : g.units) { // scenarios use old-map coordinates (see SX/SY)
+                u.x += 6; u.y += 6; u.postX += 6; u.postY += 6; u.mx += 6; u.my += 6;
+            }
+            float hp0p = 0, hp0e = 0;
+            for (auto& u : g.units) (u.team == 0 ? hp0p : hp0e) += u.hp;
+            float t0 = g.time;
+            while (g.time - t0 < 300) {
+                g.update(1.0f / 30);
+                int p = 0, e = 0;
+                for (auto& u : g.units) (u.team == 0 ? p : e)++;
+                if (!p || !e) break;
+            }
+            float hpP = 0, hpE = 0;
+            for (auto& u : g.units) (u.team == 0 ? hpP : hpE) += u.hp;
+            if (hpE <= 0) wins++;
+            tsum += g.time - t0;
+            survP += hpP / hp0p; survE += hpE / hp0e;
+        }
+        LOGF("%-48s player wins %2d/%d  avg %.0fs  player hp left %.0f%%  enemy hp left %.0f%%", s.name, wins, trials, tsum / trials,
+             100 * survP / trials, 100 * survE / trials);
+        if (g_armourHits[0][0] + g_armourHits[0][1] + g_armourHits[0][2] > 0)
+            LOGF("  | hits on armour: %d pen, %d rico, %d no pen", g_armourHits[0][0], g_armourHits[0][1], g_armourHits[0][2]);
+        LOGF("\n");
+    }
+    fclose(LOG);
+}
+
+// ================================================================ model gallery
+// `iron_arsenal --gallery <dir>`: every vehicle, gun, soldier pose and the train at close range.
+void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
+    std::string dir = dirC;
+    LOG = fopen((dir + "/gallery.log").c_str(), "w");
+    if (!LOG) return;
+    // every preset design, checked with all tech unlocked
+    {
+        Tech all;
+        all.gunTier = 5; all.halftrack = all.medium = all.heavy = all.cast = all.large = all.wide = all.torsion = true;
+        for (int f = 0; f < 2; f++)
+            for (int i = 0; i <= 5; i++) {
+                Design d = presetDesign(i, (Faction)f);
+                DesignStats s = computeStats(d, all, (Faction)f);
+                LOGF("%-22s %5.1f t  %4.0f hp  speed %.2f  crew %d+%d  hp %3.0f  size %.2f  press %.2f  susp %.2f  reload x%.2f  F %d/%d S %d/%d\n",
+                     d.name.c_str(), s.weight, s.power, s.speed, s.crew, s.passengers, s.hp, s.size, s.pressure, s.suspLoad, s.reloadK,
+                     (int)s.arm.hf.t, (int)s.arm.hf.a, (int)s.arm.hs.t, (int)s.arm.hs.a);
+                for (auto& e : s.errors) LOGF("    X %s\n", e.c_str());
+                for (auto& n : s.notes) LOGF("    ! %s\n", n.c_str());
+                LOGF("    bom:");
+                for (int k = 1; k < I_COUNT; k++) if (s.bom[k]) LOGF(" %s=%d", ITEMS[k].name, s.bom[k]);
+                LOGF("\n");
+            }
+        Tech start;
+        for (int f = 0; f < 2; f++) {
+            auto v = defaultDesigns((Faction)f);
+            for (auto& d : v) {
+                DesignStats s = computeStats(d, start, (Faction)f);
+                LOGF("start tech: %-22s %s\n", d.name.c_str(), s.errors.empty() ? "buildable" : s.errors[0].c_str());
+            }
+        }
+        fflush(LOG);
+    }
+    a.startGame(F_GERMANY);
+    a.showHelp = false;
+    a.showIntel = false;
+    a.speed = 0;
+    Game& g = a.g;
+    g.units.clear();
+    g.time = 100;
+    auto enemyRow = [&](Faction f, float y) {
+        g.enemyFaction = f;
+        int types[5] = {E_ARMCAR, E_LIGHT, E_MED1, E_MED2, E_HEAVY};
+        for (int i = 0; i < 5; i++) {
+            g.spawnEnemy(types[i], 1);
+            Unit& u = g.units.back();
+            u.x = 56.0f + i * 2.2f; u.y = y;
+            u.facing = 0.35f; u.turret = 0.35f + (i % 2 ? 0.5f : 0.0f);
+            u.hasMove = false; u.moving = false;
+        }
+    };
+    enemyRow(F_USSR, 20);
+    enemyRow(F_GERMANY, 24);
+    g.enemyFaction = F_USSR;
+    // player designs: AT guns of every tier, a half-track, a casemate, a sloped Soviet-style tank
+    for (int t = 1; t <= 5; t++) {
+        Design d = g.designs[0]; d.gun = t; d.shield = 8; d.splitTrail = t >= 2;
+        g.spawnVehicle(d, 56.0f + (t - 1) * 2.2f, 28);
+        Unit& u = g.units.back(); u.x = 56.0f + (t - 1) * 2.2f; u.y = 28; u.facing = u.turret = 0.35f; u.hasMove = false;
+    }
+    {
+        Design d = g.designs[2]; // half-track
+        g.spawnVehicle(d, 56, 32); Unit& u = g.units.back(); u.x = 56; u.y = 32; u.facing = u.turret = 0.35f; u.hasMove = false;
+        Design c = presetDesign(4, F_GERMANY);
+        g.spawnVehicle(c, 58.2f, 32); Unit& v = g.units.back(); v.x = 58.2f; v.y = 32; v.facing = v.turret = 0.35f; v.hasMove = false;
+        Design s = presetDesign(3, F_USSR);
+        g.spawnVehicle(s, 60.4f, 32); Unit& w = g.units.back(); w.x = 60.4f; w.y = 32; w.facing = w.turret = 0.35f; w.hasMove = false;
+        Design t2 = g.designs[2]; t2.gun = 4;
+        g.spawnVehicle(t2, 62.6f, 32); Unit& h = g.units.back(); h.x = 62.6f; h.y = 32; h.facing = h.turret = 0.35f; h.hasMove = false;
+        // towed gun behind a truck, a wreck
+        Design p = g.designs[0]; p.gun = 4;
+        g.spawnVehicle(p, 65, 32); Unit& tw = g.units.back(); tw.x = 65.5f; tw.y = 32; tw.facing = tw.turret = 0.35f; tw.towed = true; tw.moving = true; tw.hasMove = false;
+        g.wrecks.push_back({enemyLook(E_MED1, F_USSR), 68.5f, 32, 0.35f, 1.2f, 30});
+    }
+    // infantry poses: walking, standing, aiming/kneeling, MG and AT rifle prone, in a trench
+    for (int k = 0; k < 4; k++) {
+        Unit& u = g.spawnPlayerInfantry(k == 2 ? 1 : (k == 3 ? 2 : 0));
+        u.x = 56.0f + k * 2.0f; u.y = 36; u.facing = u.turret = 0.35f; u.hasMove = false;
+        u.moving = k == 0; u.bob = 0.4f;
+        if (k >= 1) u.lastFired = k == 1 ? -50.0f : 99.5f;
+    }
+    g.place(B_TRENCH, 64, 36, 0, true); g.place(B_TRENCH, 64, 37, 0, true);
+    {
+        Unit& u = g.spawnPlayerInfantry(0);
+        u.x = 64.5f; u.y = 36.8f; u.facing = u.turret = 0.35f; u.hasMove = false; u.lastFired = 99.5f;
+    }
+    g.faction = F_USSR;
+    {
+        Unit& u = g.spawnPlayerInfantry(0);
+        u.x = 67; u.y = 36; u.facing = u.turret = 0.35f; u.hasMove = false; u.lastFired = 99.5f; u.team = 1;
+    }
+    g.faction = F_GERMANY;
+    struct View { const char* name; float x, y, zoom; };
+    View views[] = {{"g1_soviet.png", 60.5f, 20, 2.6f}, {"g2_german.png", 60.5f, 24, 2.6f}, {"g3_guns.png", 60.5f, 28, 2.6f},
+                    {"g4_mixed.png", 62, 32, 2.4f}, {"g5_infantry.png", 61, 36, 4.0f}, {"g6_closeup.png", 63, 24, 4.0f}};
+    for (auto& v : views) {
+        a.cam.zoom = v.zoom;
+        a.cam.centerOn(v.x, v.y);
+        shot(a, win, batch, dir, v.name);
+    }
+    // the train, unloading at the platforms, then leaving
+    g.train.state = 3;
+    g.train.y = 30;
+    g.train.wagons = {{I_ORE, 30}, {I_COAL, 20}, {I_WOOD, 30}, {I_RUBBER, 20}, {I_ENGINE, 2}};
+    g.train.dist = 1.3f;
+    a.cam.zoom = 1.6f;
+    a.cam.centerOn(3, 24);
+    shot(a, win, batch, dir, "g7_train.png");
+    a.cam.zoom = 3.5f;
+    a.cam.centerOn(2, 28.5f);
+    shot(a, win, batch, dir, "g8_loco.png");
+    // the Design Bureau with a tank, a casemate, a half-track and an AT gun
+    g.designs.push_back(presetDesign(3, F_USSR));
+    g.designs.push_back(presetDesign(5, F_GERMANY));
+    a.showDesign = true;
+    struct DShot { int sel; const char* name; };
+    DShot ds[] = {{3, "d1_medium.png"}, {(int)g.designs.size() - 2, "d2_t34.png"}, {4, "d3_casemate.png"},
+                  {2, "d4_halftrack.png"}, {0, "d5_atgun.png"}, {(int)g.designs.size() - 1, "d6_heavy.png"}};
+    for (auto& s : ds) {
+        a.designSel = s.sel;
+        shot(a, win, batch, dir, s.name);
+    }
+    // the UI at other window sizes (it scales with the window)
+    struct WS { int w, h; const char* name; };
+    WS sizes[] = {{1280, 720, "s1_1280x720.png"}, {1920, 1080, "s2_1920x1080.png"}};
+    a.designSel = 3;
+    for (auto& s : sizes) {
+        glfwSetWindowSize(win, s.w, s.h);
+        glfwPollEvents();
+        int ww, wh;
+        glfwGetWindowSize(win, &ww, &wh);
+        LOGF("window %dx%d (asked %dx%d)\n", ww, wh, s.w, s.h);
+        a.showDesign = false;
+        a.cam.zoom = 1.0f;
+        a.cam.centerOn(30, 28);
+        shot(a, win, batch, dir, s.name);
+        a.showDesign = true;
+        std::string n = std::string("d_") + s.name;
+        shot(a, win, batch, dir, n.c_str());
+    }
+    glfwSetWindowSize(win, 1600, 900);
+    a.showDesign = false;
+    fclose(LOG);
+}

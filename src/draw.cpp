@@ -1,0 +1,986 @@
+// World rendering: textured ground and buildings, 3D models, effects. Uses the depth buffer, so draw
+// order only matters inside the translucent pass.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "app.h"
+#include "imgui.h"
+#include "models.h"
+
+Color factionColor(Faction f, bool infantry) {
+    if (f == F_GERMANY) return infantry ? Color(0.42f, 0.46f, 0.40f) : Color(0.44f, 0.47f, 0.50f);
+    return infantry ? Color(0.56f, 0.52f, 0.34f) : Color(0.34f, 0.42f, 0.22f);
+}
+
+static float hash2(int x, int y) {
+    unsigned h = (unsigned)(x * 374761393 + y * 668265263);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (h & 0xffff) / 65535.0f;
+}
+// smooth value noise over the map (for low-frequency ground tint)
+static float vnoise(float x, float y) {
+    int ix = (int)std::floor(x), iy = (int)std::floor(y);
+    float fx = x - ix, fy = y - iy;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    float a = hash2(ix, iy), b = hash2(ix + 1, iy), c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+}
+
+static bool onScreen(const Camera& c, V2 p, float m = 120) { return p.x > -m && p.y > -m && p.x < c.sw + m && p.y < c.sh + m; }
+
+// flat textured quad lying on the ground, uv 0..1 (decals, blob shadows)
+static void groundDecal(Iso& iso, int tex, float cx, float cy, float rx, float ry, float ang, float z, Color c) {
+    float ca = std::cos(ang), sa = std::sin(ang);
+    auto P = [&](float lx, float ly) { return iso.cam.toScreen(cx + lx * ca - ly * sa, cy + lx * sa + ly * ca, z); };
+    float uv[8] = {0, 0, 1, 0, 1, 1, 0, 1};
+    iso.b.quadT(tex, P(-rx, -ry), P(rx, -ry), P(rx, ry), P(-rx, ry), uv, c);
+}
+
+// ------------------------------------------------------------------ ground
+static Color groundTint(float x, float y, bool grass) {
+    float n = vnoise(x * 0.17f, y * 0.17f) * 0.6f + vnoise(x * 0.45f + 31, y * 0.45f) * 0.4f;
+    float k = 0.86f + 0.26f * n;
+    if (grass) {
+        float dry = vnoise(x * 0.09f + 7, y * 0.09f + 3);
+        return Color(k * (0.92f + 0.22f * dry), k, k * (0.9f - 0.1f * dry));
+    }
+    return Color(k, k, k * 0.98f);
+}
+
+static void drawGround(App& a, Iso& iso) {
+    Game& g = a.g;
+    float m = 90 * a.cam.zoom + 40;
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = 0; x < MAP_W; x++) {
+            V2 c = a.cam.toScreen(x + 0.5f, y + 0.5f);
+            if (!onScreen(a.cam, c, m)) continue;
+            int bi = g.at(x, y);
+            if (bi >= 0 && g.buildings[bi].type == B_TRENCH) continue; // the trench pit replaces the ground
+            int tex = x < 2 ? TX_GRAVEL : (x < FRONT_X ? TX_YARD : TX_GRASS);
+            bool grass = tex == TX_GRASS;
+            float s = tex == TX_GRAVEL ? 0.5f : 0.25f;
+            float x0 = (float)x, y0 = (float)y, x1 = x + 1.0f, y1 = y + 1.0f;
+            float uv[8] = {x0 * s, y0 * s, x1 * s, y0 * s, x1 * s, y1 * s, x0 * s, y1 * s};
+            iso.b.quadT4(tex, a.cam.toScreen(x0, y0), a.cam.toScreen(x1, y0), a.cam.toScreen(x1, y1), a.cam.toScreen(x0, y1), uv,
+                         groundTint(x0, y0, grass), groundTint(x1, y0, grass), groundTint(x1, y1, grass), groundTint(x0, y1, grass));
+        }
+    // railway: ballast bed, sleepers, rails (extends off the map both ways)
+    V2 top = a.cam.toGrid(0, 0), bot = a.cam.toGrid((float)a.cam.sw, (float)a.cam.sh);
+    V2 l = a.cam.toGrid(0, (float)a.cam.sh), r = a.cam.toGrid((float)a.cam.sw, 0);
+    float yMin = std::min(std::min(top.y, bot.y), std::min(l.y, r.y)) - 3, yMax = std::max(std::max(top.y, bot.y), std::max(l.y, r.y)) + 3;
+    yMin = std::max(yMin, -30.0f);
+    yMax = std::min(yMax, MAP_H + 30.0f);
+    if (yMax > yMin) {
+        Xf w0(0, 0, 0, 0);
+        for (float y = std::floor(yMin / 4) * 4; y < yMax; y += 4) {
+            iso.boxT(0.12f, y, 1.88f, y + 4, 0, 0.06f, Color(0.8f, 0.78f, 0.75f), TX_GRAVEL, Color(0.85f, 0.83f, 0.8f), TX_GRAVEL);
+            for (int k = 0; k < 8; k++) {
+                float sy = y + k * 0.5f + 0.16f;
+                iso.boxL(w0, 0.3f, 1.7f, sy, sy + 0.18f, 0.06f, 0.095f, Color(0.42f, 0.32f, 0.24f), TX_PLANKS);
+            }
+            for (int k = 0; k < 2; k++) {
+                float rx = k ? 1.33f : 0.62f;
+                iso.boxL(w0, rx, rx + 0.05f, y, y + 4, 0.095f, 0.135f, Color(0.5f, 0.48f, 0.46f), TX_STEEL);
+                iso.boxL(w0, rx + 0.01f, rx + 0.04f, y, y + 4, 0.135f, 0.14f, Color(0.85f, 0.85f, 0.88f));
+            }
+        }
+    }
+}
+
+// soft decals over the ground (translucent pass): the mud strip along the front, craters and scorch
+static void drawGroundDecals(App& a, Iso& iso) {
+    Game& g = a.g;
+    float m = 90 * a.cam.zoom + 40;
+    // mud churned up along the front line, fading out both ways
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = FRONT_X - 3; x < FRONT_X + 4; x++) {
+            if (!onScreen(a.cam, a.cam.toScreen(x + 0.5f, y + 0.5f), m)) continue;
+            int bi = g.at(x, y);
+            if (bi >= 0 && g.buildings[bi].type == B_TRENCH) continue;
+            auto alpha = [&](float gx, float gy) {
+                float d = std::fabs(gx - FRONT_X) / 3.5f;
+                float n = vnoise(gx * 0.6f, gy * 0.6f);
+                return std::clamp((1 - d) * (0.55f + 0.6f * n), 0.0f, 0.9f);
+            };
+            float x0 = (float)x, y0 = (float)y, x1 = x + 1.0f, y1 = y + 1.0f, s = 0.25f;
+            float uv[8] = {x0 * s, y0 * s, x1 * s, y0 * s, x1 * s, y1 * s, x0 * s, y1 * s};
+            Color c(0.95f, 0.92f, 0.88f);
+            iso.b.quadT4(TX_MUD, a.cam.toScreen(x0, y0, 0.002f), a.cam.toScreen(x1, y0, 0.002f), a.cam.toScreen(x1, y1, 0.002f),
+                         a.cam.toScreen(x0, y1, 0.002f), uv, c.withA(alpha(x0, y0)), c.withA(alpha(x1, y0)), c.withA(alpha(x1, y1)),
+                         c.withA(alpha(x0, y1)));
+        }
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = 0; x < MAP_W; x++) {
+            uint8_t d = g.decor[y * MAP_W + x];
+            if (d != 1 && d != 3) continue;
+            if (!onScreen(a.cam, a.cam.toScreen(x + 0.5f, y + 0.5f), m)) continue;
+            float cx = x + 0.3f + 0.4f * hash2(x, y + 5), cy = y + 0.3f + 0.4f * hash2(x + 9, y);
+            float r = 0.35f + 0.25f * hash2(x + 3, y + 1);
+            if (d == 1) { // shell crater: churned rim and a dark hollow
+                groundDecal(iso, TX_PUFF, cx, cy, r * 1.5f, r * 1.4f, hash2(x, y) * 3, 0.003f, Color(0.42f, 0.34f, 0.24f, 0.8f));
+                groundDecal(iso, TX_PUFF, cx, cy, r * 0.8f, r * 0.75f, 0, 0.004f, Color(0.12f, 0.1f, 0.07f, 0.85f));
+            } else {
+                groundDecal(iso, TX_PUFF, cx, cy, r * 1.6f, r * 1.4f, hash2(x, y) * 3, 0.003f, Color(0.05f, 0.05f, 0.05f, 0.75f));
+            }
+        }
+}
+
+static void drawVegetation(App& a, Iso& iso) {
+    Game& g = a.g;
+    float m = 160 * a.cam.zoom + 40;
+    Xf w0(0, 0, 0, 0);
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = 0; x < MAP_W; x++) {
+            uint8_t d = g.decor[y * MAP_W + x];
+            if (d != 2 && d != 4 && d != 5) continue;
+            if (g.at(x, y) >= 0) continue;
+            if (!onScreen(a.cam, a.cam.toScreen(x + 0.5f, y + 0.5f), m)) continue;
+            float cx = x + 0.3f + 0.4f * hash2(x, y + 5), cy = y + 0.3f + 0.4f * hash2(x + 9, y);
+            float h = hash2(x + 2, y + 7);
+            Color tint(0.85f + 0.3f * h, 0.9f + 0.2f * h, 0.8f);
+            if (d == 2) { // bush: a few overlapping leafy domes
+                for (int k = 0; k < 3; k++) {
+                    float ox = (hash2(x + k, y) - 0.5f) * 0.35f, oy = (hash2(x, y + k) - 0.5f) * 0.35f;
+                    float r = 0.16f + 0.08f * hash2(x + k, y + k);
+                    iso.dome(w0, cx + ox, cy + oy, 0, r, r, r * 1.1f, 8, tint, TX_LEAVES);
+                }
+            } else if (d == 4) { // deciduous tree
+                float th = 0.8f + 0.5f * h;
+                iso.cyl(w0, {cx, cy, 0}, {cx, cy, th}, 0.05f, 0.035f, 6, Color(0.36f, 0.27f, 0.2f), TX_PLANKS);
+                for (int k = 0; k < 3; k++) {
+                    float ox = (hash2(x + k, y + 3) - 0.5f) * 0.3f, oy = (hash2(x + 3, y + k) - 0.5f) * 0.3f;
+                    float r = 0.3f + 0.12f * hash2(x + k, y + 2 * k);
+                    float z = th - 0.25f + 0.15f * k;
+                    iso.cyl(w0, {cx + ox, cy + oy, z - r * 0.4f}, {cx + ox, cy + oy, z}, r * 0.7f, r, 8, tint, TX_LEAVES, true);
+                    iso.dome(w0, cx + ox, cy + oy, z, r, r, r * 0.8f, 8, tint, TX_LEAVES);
+                }
+            } else { // pine: stacked cones
+                float th = 1.4f + 0.8f * h;
+                iso.cyl(w0, {cx, cy, 0}, {cx, cy, th * 0.3f}, 0.05f, 0.04f, 6, Color(0.35f, 0.25f, 0.18f), TX_PLANKS);
+                for (int k = 0; k < 3; k++) {
+                    float z0 = th * (0.18f + 0.24f * k), z1 = z0 + th * (0.42f - 0.06f * k);
+                    float r = (0.42f - 0.1f * k) * (0.8f + 0.4f * h);
+                    float fp[16];
+                    for (int i = 0; i < 8; i++) {
+                        float t = (i + 0.5f) * 2 * PI_F / 8;
+                        fp[i * 2] = cx + std::cos(t) * r;
+                        fp[i * 2 + 1] = cy + std::sin(t) * r;
+                    }
+                    iso.frustum(w0, fp, 8, z0, z1, 0.06f, tint, TX_PINE);
+                }
+            }
+        }
+}
+
+// ------------------------------------------------------------------ belts and items
+static void drawBelt(App& a, Iso& iso, const Building& b) {
+    float x = (float)b.x, y = (float)b.y;
+    int d = b.dir;
+    float dx = (float)DX[d], dy = (float)DY[d];
+    float px = -dy, py = dx;
+    float cx = x + 0.5f, cy = y + 0.5f;
+    Xf w0(0, 0, 0, 0);
+    // belt surface: u runs along the travel direction and scrolls with the items
+    float ph = std::fmod(a.g.time * BELT_SPEED, 1.0f);
+    auto P = [&](float al, float ac, float z) { return a.cam.toScreen(cx + dx * al + px * ac, cy + dy * al + py * ac, z); };
+    float uv[8] = {-ph, 0, 1 - ph, 0, 1 - ph, 1, -ph, 1};
+    iso.b.quadT(TX_BELT, P(-0.5f, -0.36f, 0.05f), P(0.5f, -0.36f, 0.05f), P(0.5f, 0.36f, 0.05f), P(-0.5f, 0.36f, 0.05f), uv, Color(0.7f, 0.7f, 0.7f));
+    // side frames (Factorio-ish yellow)
+    Xf f(cx, cy, 0, std::atan2(dy, dx));
+    Color fr(0.62f, 0.52f, 0.2f);
+    iso.boxL(f, -0.5f, 0.5f, 0.36f, 0.44f, 0.0f, 0.075f, fr, TX_STEEL);
+    iso.boxL(f, -0.5f, 0.5f, -0.44f, -0.36f, 0.0f, 0.075f, fr, TX_STEEL);
+    iso.boxL(f, -0.5f, 0.5f, -0.36f, 0.36f, 0.0f, 0.04f, Color(0.2f, 0.2f, 0.21f), TX_STEEL);
+    (void)w0;
+}
+
+static void drawItem(Iso& iso, Item it, float x, float y, float z, float ang, float scale = 1.0f) {
+    Xf f(x, y, z, ang);
+    f.k = scale;
+    Color c = ITEMS[it].col;
+    switch (it) {
+        case I_ORE:
+        case I_COAL: {
+            float fp[12];
+            for (int i = 0; i < 6; i++) {
+                float t = i * 2 * PI_F / 6;
+                float r = 0.11f * (0.8f + 0.3f * ((i * 7) % 3) / 2.0f);
+                fp[i * 2] = std::cos(t) * r;
+                fp[i * 2 + 1] = std::sin(t) * r;
+            }
+            iso.frustum(f, fp, 6, 0, 0.1f, 0.45f, c * 1.3f, TX_PILE);
+            break;
+        }
+        case I_WOOD: iso.cyl(f, {-0.18f, 0, 0.06f}, {0.18f, 0, 0.06f}, 0.06f, 0.06f, 7, c, TX_PLANKS); break;
+        case I_RUBBER: iso.boxL(f, -0.1f, 0.1f, -0.1f, 0.1f, 0, 0.09f, c); break;
+        case I_STEEL: {
+            float fp[8] = {-0.14f, -0.07f, 0.14f, -0.07f, 0.14f, 0.07f, -0.14f, 0.07f};
+            iso.frustum(f, fp, 4, 0, 0.08f, 0.75f, c, TX_STEEL);
+            break;
+        }
+        case I_PLATE: iso.boxL(f, -0.16f, 0.16f, -0.13f, 0.13f, 0, 0.035f, c, TX_STEEL); break;
+        case I_HULL: {
+            float pr[8] = {-0.16f, 0, 0.16f, 0, 0.12f, 0.12f, -0.12f, 0.12f};
+            iso.prismY(f, pr, 4, -0.12f, 0.12f, c, TX_STEEL, true);
+            break;
+        }
+        case I_CASTING: iso.dome(f, 0, 0, 0, 0.13f, 0.12f, 0.1f, 8, c, TX_STEEL); break;
+        case I_TRACK: iso.boxL(f, -0.15f, 0.15f, -0.08f, 0.08f, 0, 0.05f, Color(0.8f, 0.8f, 0.8f), TX_TRACK); break;
+        case I_WHEEL:
+            iso.cyl(f, {0, 0, 0}, {0, 0, 0.06f}, 0.12f, 0.12f, 10, Color(0.35f, 0.35f, 0.35f), TX_RUBBER);
+            iso.cyl(f, {0, 0, 0.06f}, {0, 0, 0.065f}, 0.08f, 0.08f, 8, c);
+            break;
+        case I_MECH: iso.cyl(f, {0, 0, 0}, {0, 0, 0.07f}, 0.1f, 0.1f, 8, c, TX_STEEL); iso.cyl(f, {0, 0, 0.07f}, {0, 0, 0.12f}, 0.04f, 0.04f, 6, c * 0.8f); break;
+        case I_ENGINE:
+            iso.boxL(f, -0.15f, 0.15f, -0.11f, 0.11f, 0, 0.14f, c, TX_STEEL);
+            iso.boxL(f, -0.1f, 0.1f, -0.07f, 0.07f, 0.14f, 0.2f, c * 0.7f, TX_STEEL);
+            break;
+        case I_RBARREL: iso.rod(f, {-0.17f, 0, 0.03f}, {0.17f, 0, 0.03f}, 0.025f, c); break;
+        case I_STOCK: iso.rod(f, {-0.14f, 0, 0.03f}, {0.14f, 0, 0.03f}, 0.045f, c); break;
+        case I_RIFLE:
+        case I_MG:
+        case I_ATRIFLE:
+            iso.boxL(f, -0.17f, 0.17f, -0.1f, 0.1f, 0, 0.08f, Color(0.55f, 0.45f, 0.3f), TX_PLANKS); // rifle crate
+            iso.boxL(f, -0.17f, 0.17f, -0.02f, 0.02f, 0.08f, 0.083f, c);
+            break;
+        default: { // gun barrels
+            int tier = it - I_GUN1 + 1;
+            float L = 0.2f + 0.04f * tier;
+            iso.cyl(f, {-L, 0, 0.04f}, {L, 0, 0.04f}, 0.03f + 0.004f * tier, 0.022f + 0.003f * tier, 8, c, TX_STEEL);
+            break;
+        }
+    }
+}
+
+static void drawBeltItems(Iso& iso, const Building& b) {
+    float dx = (float)DX[b.dir], dy = (float)DY[b.dir];
+    float ang = std::atan2(dy, dx);
+    int left = (b.dir + 3) % 4;
+    for (int l = 0; l < 2; l++) {
+        float off = l == 0 ? 0.18f : -0.18f; // toward the left side for lane 0
+        float ox = DX[left] * off, oy = DY[left] * off;
+        for (auto& it : b.lane[l]) {
+            float ix = b.x + 0.5f + dx * (it.pos - 0.5f) + ox;
+            float iy = b.y + 0.5f + dy * (it.pos - 0.5f) + oy;
+            drawItem(iso, it.item, ix, iy, 0.05f, ang, 0.62f);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ trench (a real pit with revetments and sandbags)
+static void drawTrench(App& a, Iso& iso, const Building& b) {
+    Game& g = a.g;
+    float x0 = (float)b.x, y0 = (float)b.y, x1 = x0 + 1, y1 = y0 + 1;
+    const float zp = -0.2f;
+    auto isTrench = [&](int x, int y) { int i = g.at(x, y); return i >= 0 && g.buildings[i].type == B_TRENCH && g.buildings[i].alive; };
+    bool nx0 = isTrench(b.x - 1, b.y), nx1 = isTrench(b.x + 1, b.y), ny0 = isTrench(b.x, b.y - 1), ny1 = isTrench(b.x, b.y + 1);
+    // floor with duckboards
+    float uv[8] = {x0 * 0.5f, y0 * 0.5f, x1 * 0.5f, y0 * 0.5f, x1 * 0.5f, y1 * 0.5f, x0 * 0.5f, y1 * 0.5f};
+    float ix0 = nx0 ? x0 : x0 + 0.12f, ix1 = nx1 ? x1 : x1 - 0.12f, iy0 = ny0 ? y0 : y0 + 0.12f, iy1 = ny1 ? y1 : y1 - 0.12f;
+    iso.b.quadT(TX_MUD, a.cam.toScreen(x0, y0, zp), a.cam.toScreen(x1, y0, zp), a.cam.toScreen(x1, y1, zp), a.cam.toScreen(x0, y1, zp), uv,
+                Color(0.55f, 0.48f, 0.4f));
+    Xf w0(0, 0, 0, 0);
+    iso.boxL(w0, ix0 + 0.15f, ix1 - 0.15f, iy0 + 0.15f, iy1 - 0.15f, zp, zp + 0.02f, Color(0.5f, 0.4f, 0.3f), TX_PLANKS);
+    // ground rim around the pit (the tile itself is not drawn by drawGround)
+    Color gc(0.9f, 0.9f, 0.9f);
+    int gtex = b.x < FRONT_X ? TX_YARD : TX_GRASS;
+    auto rim = [&](float ax0, float ay0, float ax1, float ay1) {
+        if (ax1 <= ax0 || ay1 <= ay0) return;
+        float u[8] = {ax0 * 0.25f, ay0 * 0.25f, ax1 * 0.25f, ay0 * 0.25f, ax1 * 0.25f, ay1 * 0.25f, ax0 * 0.25f, ay1 * 0.25f};
+        iso.b.quadT(gtex, a.cam.toScreen(ax0, ay0), a.cam.toScreen(ax1, ay0), a.cam.toScreen(ax1, ay1), a.cam.toScreen(ax0, ay1), u, gc);
+    };
+    rim(x0, y0, x1, iy0);
+    rim(x0, iy1, x1, y1);
+    rim(x0, iy0, ix0, iy1);
+    rim(ix1, iy0, x1, iy1);
+    // plank-lined walls of the pit
+    Color wall(0.62f, 0.52f, 0.4f);
+    auto wallQ = [&](float ax, float ay, float bx, float by) {
+        P3 loc[4] = {{ax, ay, zp}, {bx, by, zp}, {bx, by, 0}, {ax, ay, 0}};
+        iso.face(loc, 4, wall, TX_PLANKS, loc);
+    };
+    if (!ny0) wallQ(ix0, iy0, ix1, iy0);
+    if (!ny1) wallQ(ix0, iy1, ix1, iy1);
+    if (!nx0) wallQ(ix0, iy0, ix0, iy1);
+    if (!nx1) wallQ(ix1, iy0, ix1, iy1);
+    if (nx0) { wallQ(x0, y0 + 0.0f, x0, iy0); wallQ(x0, iy1, x0, y1); }
+    // sandbag parapet facing the enemy (east) and on open ends
+    Color sb(0.85f, 0.8f, 0.68f);
+    auto bags = [&](float ax, float ay, float bx, float by) {
+        float len = std::hypot(bx - ax, by - ay);
+        int n = std::max(1, (int)(len / 0.22f));
+        float ang = std::atan2(by - ay, bx - ax);
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < n; i++) {
+                float t = (i + 0.5f + (k ? 0.5f : 0.0f)) / n;
+                if (t > 1) continue;
+                float cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t;
+                Xf f(cx, cy, k * 0.065f, ang);
+                float fp[12] = {-0.11f, -0.05f, -0.07f, -0.075f, 0.07f, -0.075f, 0.11f, -0.05f, 0.07f, 0.075f, -0.07f, 0.075f};
+                (void)fp;
+                iso.cyl(f, {-0.1f, 0, 0.035f}, {0.1f, 0, 0.035f}, 0.045f, 0.045f, 6, sb, TX_SANDBAG, true);
+            }
+    };
+    if (!nx1) bags(x1 - 0.06f, y0 + 0.04f, x1 - 0.06f, y1 - 0.04f);
+    if (!ny0) bags(x0 + 0.06f, y0 + 0.06f, x1 - 0.1f, y0 + 0.06f);
+    if (!ny1) bags(x0 + 0.06f, y1 - 0.06f, x1 - 0.1f, y1 - 0.06f);
+}
+
+// ------------------------------------------------------------------ buildings
+static void gableRoof(Iso& iso, float x0, float y0, float x1, float y1, float z, float rh, bool alongY, Color roof, int roofTex, Color wall, int wallTex) {
+    const float o = 0.06f;
+    Xf w0(0, 0, 0, 0);
+    if (alongY) {
+        float cx = (x0 + x1) * 0.5f;
+        P3 a[3] = {{x0 - o, y0 - o, z}, {cx, y0 - o, z + rh}, {x1 + o, y0 - o, z}};
+        P3 b[3] = {{x0 - o, y1 + o, z}, {cx, y1 + o, z + rh}, {x1 + o, y1 + o, z}};
+        iso.loft(w0, a, b, 3, roof, roofTex, false, false);
+        P3 g0[3] = {{x0, y0, z}, {cx, y0, z + rh - 0.02f}, {x1, y0, z}}, g1[3] = {{x0, y1, z}, {cx, y1, z + rh - 0.02f}, {x1, y1, z}};
+        iso.face(g0, 3, wall, wallTex, g0);
+        iso.face(g1, 3, wall, wallTex, g1);
+    } else {
+        float cy = (y0 + y1) * 0.5f;
+        P3 a[3] = {{x0 - o, y0 - o, z}, {x0 - o, cy, z + rh}, {x0 - o, y1 + o, z}};
+        P3 b[3] = {{x1 + o, y0 - o, z}, {x1 + o, cy, z + rh}, {x1 + o, y1 + o, z}};
+        iso.loft(w0, a, b, 3, roof, roofTex, false, false);
+        P3 g0[3] = {{x0, y0, z}, {x0, cy, z + rh - 0.02f}, {x0, y1, z}}, g1[3] = {{x1, y0, z}, {x1, cy, z + rh - 0.02f}, {x1, y1, z}};
+        iso.face(g0, 3, wall, wallTex, g0);
+        iso.face(g1, 3, wall, wallTex, g1);
+    }
+}
+
+// factory hall roof of saw-teeth, glazing facing +y
+static void sawtoothRoof(Iso& iso, float x0, float y0, float x1, float y1, float z, int teeth, Color roof) {
+    Xf w0(0, 0, 0, 0);
+    float d = (y1 - y0) / teeth, rh = std::min(0.32f, d * 0.6f);
+    for (int i = 0; i < teeth; i++) {
+        float ya = y0 + i * d, yb = ya + d;
+        P3 a[3] = {{x0, ya, z}, {x0, yb, z + rh}, {x0, yb, z}};
+        P3 b[3] = {{x1, ya, z}, {x1, yb, z + rh}, {x1, yb, z}};
+        iso.loft(w0, a, b, 3, roof, TX_ROOF, true, true);
+        P3 gl[4] = {{x0 + 0.04f, yb + 0.003f, z + 0.02f}, {x1 - 0.04f, yb + 0.003f, z + 0.02f}, {x1 - 0.04f, yb + 0.003f, z + rh - 0.02f}, {x0 + 0.04f, yb + 0.003f, z + rh - 0.02f}};
+        P3 lc[4] = {{gl[0].x * 2, 0, gl[0].z * 2}, {gl[1].x * 2, 0, gl[1].z * 2}, {gl[2].x * 2, 0, gl[2].z * 2}, {gl[3].x * 2, 0, gl[3].z * 2}};
+        iso.face(gl, 4, Color(0.75f, 0.8f, 0.85f), TX_GLASS, lc);
+    }
+}
+
+static void chimney(Iso& iso, float x, float y, float z0, float z1, float r, Color c) {
+    Xf w0(0, 0, 0, 0);
+    iso.cyl(w0, {x, y, z0}, {x, y, z1}, r * 1.15f, r, 10, c, TX_BRICK, true);
+    iso.cyl(w0, {x, y, z1 - 0.08f}, {x, y, z1}, r * 1.12f, r * 1.12f, 10, c * 0.7f, TX_BRICK, true);
+}
+
+static void statusLight(Iso& iso, float x, float y, float z, const Building& b) {
+    Color c(0.3f, 0.9f, 0.3f);
+    if (!b.working) c = b.status.find("No") == 0 || b.status.find("Calibre") == 0 || b.status.find("Design") == 0
+                            ? Color(0.95f, 0.25f, 0.2f)
+                            : Color(0.95f, 0.8f, 0.2f);
+    Xf w0(0, 0, 0, 0);
+    iso.cyl(w0, {x, y, z}, {x, y, z + 0.18f}, 0.015f, 0.015f, 4, Color(0.2f, 0.2f, 0.2f));
+    iso.dome(w0, x, y, z + 0.18f, 0.06f, 0.06f, 0.07f, 8, c);
+}
+
+struct Glow { float x, y, z, size; Color c; };
+static std::vector<Glow> g_glows;
+
+static void drawBuilding(App& a, Iso& iso, int idx) {
+    Game& g = a.g;
+    const Building& b = g.buildings[idx];
+    const BuildingDef& d = BDEFS[b.type];
+    float x0 = b.x + 0.08f, y0 = b.y + 0.08f, x1 = b.x + b.w - 0.08f, y1 = b.y + b.h - 0.08f;
+    float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+    float h = d.height;
+    float t = g.time;
+    float dmg = b.hp < d.hp * 0.999f ? 0.55f + 0.45f * b.hp / d.hp : 1.0f;
+    Color W = Color(1, 1, 1) * dmg;      // wall tint (texture carries the colour)
+    Color R = Color(0.95f, 0.95f, 0.95f) * dmg;
+    Color tintC = d.col * dmg;           // building's own colour, for painted steel
+    Xf w0(0, 0, 0, 0);
+    switch (b.type) {
+        case B_INSERTER: {
+            float bx = b.x + 0.5f, by = b.y + 0.5f;
+            float dx = (float)DX[b.dir], dy = (float)DY[b.dir];
+            iso.cyl(w0, {bx, by, 0}, {bx, by, 0.1f}, 0.2f, 0.18f, 10, Color(0.3f, 0.3f, 0.32f), TX_STEEL);
+            iso.cyl(w0, {bx, by, 0.1f}, {bx, by, 0.36f}, 0.06f, 0.05f, 8, tintC, TX_STEEL);
+            // the arm swings in a half circle from the source (behind) to the target (in front)
+            float phi = b.armT * PI_F;
+            float hx = bx + (-dx * std::cos(phi) - dy * std::sin(phi)) * 0.52f;
+            float hy = by + (-dy * std::cos(phi) + dx * std::sin(phi)) * 0.52f;
+            P3 sh{bx, by, 0.38f}, el{(bx + hx) * 0.5f, (by + hy) * 0.5f, 0.55f}, hd{hx, hy, 0.26f};
+            iso.cyl(w0, sh, el, 0.035f, 0.03f, 6, tintC, TX_STEEL, true);
+            iso.cyl(w0, el, hd, 0.03f, 0.025f, 6, tintC, TX_STEEL, true);
+            iso.cyl(w0, {hd.x, hd.y, hd.z - 0.06f}, {hd.x, hd.y, hd.z}, 0.05f, 0.04f, 6, Color(0.25f, 0.25f, 0.25f));
+            if (b.held != I_NONE) drawItem(iso, b.held, hd.x, hd.y, hd.z - 0.14f, std::atan2(dy, dx));
+            // direction arrow painted on the base
+            P3 ar[3] = {{bx + dx * 0.19f, by + dy * 0.19f, 0.102f}, {bx - dy * 0.08f, by + dx * 0.08f, 0.102f}, {bx + dy * 0.08f, by - dx * 0.08f, 0.102f}};
+            iso.face(ar, 3, Color(0.95f, 0.85f, 0.25f));
+            return;
+        }
+        case B_PLATFORM: {
+            iso.boxT(b.x + 0.02f, b.y + 0.02f, b.x + b.w - 0.02f, b.y + b.h - 0.02f, 0, 0.3f, Color(0.9f, 0.9f, 0.88f), TX_CONCRETE, Color(0.9f, 0.88f, 0.85f), TX_PLANKS);
+            // loading canopy on posts
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 2; k++) {
+                    float px = b.x + 0.25f + i * 1.4f, py = b.y + 0.2f + k * 1.6f;
+                    iso.cyl(w0, {px, py, 0.3f}, {px, py, 1.15f}, 0.035f, 0.035f, 6, Color(0.3f, 0.3f, 0.3f), TX_STEEL);
+                }
+            iso.boxT(b.x + 0.1f, b.y + 0.05f, b.x + b.w - 0.1f, b.y + b.h - 0.05f, 1.15f, 1.2f, Color(0.6f, 0.6f, 0.6f), TX_CORRUGATED, Color(0.75f, 0.75f, 0.75f), TX_CORRUGATED);
+            Item it = b.filter;
+            Color fc = it != I_NONE ? ITEMS[it].col : Color(0.4f, 0.4f, 0.4f);
+            // cargo sign
+            iso.boxL(w0, b.x + 0.9f, b.x + 1.1f, b.y + b.h - 0.05f, b.y + b.h - 0.02f, 0.8f, 1.05f, fc);
+            int n = b.out[b.filter];
+            if (n > 0 && it != I_NONE) {
+                float fill = std::min(1.0f, n / (float)PLATFORM_CAP);
+                if (it == I_ORE || it == I_COAL || it == I_WOOD) {
+                    float fp[16];
+                    float r = 0.35f + 0.35f * fill;
+                    for (int i = 0; i < 8; i++) {
+                        float tt = (i + 0.5f) * 2 * PI_F / 8;
+                        fp[i * 2] = b.x + 1.15f + std::cos(tt) * r;
+                        fp[i * 2 + 1] = b.y + 1.0f + std::sin(tt) * r;
+                    }
+                    iso.frustum(w0, fp, 8, 0.3f, 0.35f + 0.55f * fill, 0.35f, fc * 1.3f, it == I_WOOD ? TX_PLANKS : TX_PILE);
+                } else {
+                    int crates = 1 + (int)(fill * 5.99f);
+                    for (int i = 0; i < crates; i++) {
+                        float px = b.x + 0.7f + (i % 3) * 0.32f, py = b.y + 0.55f + (i / 3) * 0.5f;
+                        iso.boxL(w0, px, px + 0.28f, py, py + 0.4f, 0.3f, 0.55f, Color(0.75f, 0.62f, 0.45f), TX_PLANKS);
+                    }
+                }
+            }
+            return;
+        }
+        case B_HQ: {
+            iso.boxT(b.x + 0.02f, b.y + 0.02f, b.x + b.w - 0.02f, b.y + b.h - 0.02f, 0, 0.05f, Color(0.85f, 0.85f, 0.85f), TX_CONCRETE, Color(0.8f, 0.8f, 0.8f), TX_CONCRETE);
+            float wz = 1.15f;
+            iso.boxT(x0 + 0.1f, y0 + 0.1f, x1 - 0.1f, y1 - 0.1f, 0.05f, wz, W, TX_BRICKWIN, W, -1);
+            // hip roof of clay tiles
+            P3 ra[4] = {{x0, y0, wz}, {x1, y0, wz}, {x1, y1, wz}, {x0, y1, wz}};
+            P3 rb[4] = {{x0 + 0.9f, cy, wz + 0.7f}, {x1 - 0.9f, cy, wz + 0.7f}, {x1 - 0.9f, cy, wz + 0.7f}, {x0 + 0.9f, cy, wz + 0.7f}};
+            iso.loft(w0, ra, rb, 4, R * Color(1, 0.92f, 0.88f).r, TX_TILES, true, false);
+            chimney(iso, x0 + 0.7f, y0 + 0.6f, wz, wz + 0.75f, 0.09f, W);
+            chimney(iso, x1 - 0.7f, y1 - 0.6f, wz, wz + 0.75f, 0.09f, W);
+            // entrance porch facing the front
+            iso.boxT(x1 - 0.1f, cy - 0.35f, x1 + 0.2f, cy + 0.35f, 0.05f, 0.65f, W, TX_BRICK, Color(0.6f, 0.6f, 0.6f), TX_ROOF);
+            iso.boxL(w0, x1 + 0.2f, x1 + 0.205f, cy - 0.15f, cy + 0.15f, 0.06f, 0.5f, Color(0.3f, 0.2f, 0.14f), TX_PLANKS);
+            // sandbags around the corners and the flag
+            float fx = x0 + 0.35f, fy = y1 - 0.35f, fz = 0.05f;
+            iso.cyl(w0, {fx, fy, fz}, {fx, fy, fz + 2.6f}, 0.025f, 0.02f, 6, Color(0.25f, 0.25f, 0.25f), TX_STEEL);
+            float wave = std::sin(t * 3) * 0.06f, wave2 = std::sin(t * 3 + 1.3f) * 0.08f;
+            float top = fz + 2.55f, bot = fz + 2.05f;
+            P3 f0{fx, fy, top}, f1{fx + 0.4f, fy - 0.05f + wave, top - 0.02f}, f2{fx + 0.8f, fy - 0.1f + wave2, top - 0.05f};
+            P3 f3{fx + 0.8f, fy - 0.1f + wave2, bot - 0.05f}, f4{fx + 0.4f, fy - 0.05f + wave, bot - 0.02f}, f5{fx, fy, bot};
+            Color fc = g.faction == F_USSR ? Color(0.8f, 0.1f, 0.1f) : Color(0.75f, 0.12f, 0.1f);
+            P3 q1[4] = {f0, f1, f4, f5}, q2[4] = {f1, f2, f3, f4};
+            iso.face(q1, 4, fc);
+            iso.face(q2, 4, fc);
+            P3 c0 = (f1 + f4) * 0.5f;
+            if (g.faction == F_GERMANY) { // white disc with an iron cross (period war ensign, simplified)
+                Color wh(0.93f, 0.93f, 0.9f), bl(0.08f, 0.08f, 0.08f);
+                P3 d1[4] = {c0 + P3{-0.13f, 0.005f, -0.13f}, c0 + P3{0.13f, -0.005f, -0.13f}, c0 + P3{0.13f, -0.005f, 0.13f}, c0 + P3{-0.13f, 0.005f, 0.13f}};
+                for (auto& p : d1) p.y += 0.01f;
+                iso.face(d1, 4, wh);
+                P3 h1[4] = {c0 + P3{-0.1f, 0.02f, -0.025f}, c0 + P3{0.1f, 0.02f, -0.025f}, c0 + P3{0.1f, 0.02f, 0.025f}, c0 + P3{-0.1f, 0.02f, 0.025f}};
+                P3 v1[4] = {c0 + P3{-0.025f, 0.02f, -0.1f}, c0 + P3{0.025f, 0.02f, -0.1f}, c0 + P3{0.025f, 0.02f, 0.1f}, c0 + P3{-0.025f, 0.02f, 0.1f}};
+                iso.face(h1, 4, bl);
+                iso.face(v1, 4, bl);
+            } else { // yellow star
+                Color ye(0.95f, 0.8f, 0.2f);
+                P3 cc = f0 * 0.7f + f5 * 0.3f;
+                cc = cc + P3{0.12f, 0.0f, -0.05f};
+                P3 st[10];
+                for (int i = 0; i < 10; i++) {
+                    float an = PI_F * 0.5f + i * PI_F / 5;
+                    float r = i % 2 ? 0.035f : 0.08f;
+                    st[i] = cc + P3{std::cos(an) * r, 0.012f, std::sin(an) * r};
+                }
+                for (int i = 0; i < 10; i += 2) {
+                    P3 tri[3] = {cc + P3{0, 0.012f, 0}, st[(i + 9) % 10], st[i]};
+                    P3 tri2[3] = {cc + P3{0, 0.012f, 0}, st[i], st[i + 1]};
+                    iso.face(tri, 3, ye);
+                    iso.face(tri2, 3, ye);
+                }
+            }
+            return;
+        }
+        default: break;
+    }
+    // concrete plinth under every factory building
+    iso.boxT(b.x + 0.03f, b.y + 0.03f, b.x + b.w - 0.03f, b.y + b.h - 0.03f, 0, 0.05f, Color(0.85f, 0.85f, 0.85f), TX_CONCRETE, Color(0.8f, 0.8f, 0.8f), TX_CONCRETE);
+    float zb = 0.05f;
+    switch (b.type) {
+        case B_FURNACE: {
+            iso.boxT(x0, y0, x1, y1, zb, 0.7f, W, TX_BRICK, W * 0.8f, TX_CONCRETE);
+            // the blast furnace shaft, its hot-blast stoves and the tall stack
+            iso.cyl(w0, {cx + 0.15f, cy + 0.15f, 0.7f}, {cx + 0.15f, cy + 0.15f, 1.5f}, 0.42f, 0.3f, 14, Color(0.55f, 0.42f, 0.36f) * dmg, TX_STEEL, true);
+            iso.cyl(w0, {cx + 0.15f, cy + 0.15f, 1.5f}, {cx + 0.15f, cy + 0.15f, 1.85f}, 0.22f, 0.15f, 10, Color(0.35f, 0.3f, 0.28f) * dmg, TX_STEEL, true);
+            for (int i = 0; i < 2; i++) {
+                float sx = x1 - 0.25f, sy = y0 + 0.3f + i * 0.5f;
+                iso.cyl(w0, {sx, sy, 0.7f}, {sx, sy, 1.35f}, 0.17f, 0.17f, 10, Color(0.6f, 0.55f, 0.5f) * dmg, TX_STEEL, false);
+                iso.dome(w0, sx, sy, 1.35f, 0.17f, 0.17f, 0.15f, 10, Color(0.6f, 0.55f, 0.5f) * dmg, TX_STEEL);
+            }
+            chimney(iso, b.x + 0.5f, b.y + 0.5f, 0.7f, h + 1.4f, 0.16f, W);
+            if (b.working) {
+                float fl = 0.8f + 0.2f * std::sin(t * 9);
+                P3 m[4] = {{x1 + 0.003f, cy - 0.25f, zb + 0.05f}, {x1 + 0.003f, cy + 0.25f, zb + 0.05f}, {x1 + 0.003f, cy + 0.25f, zb + 0.35f}, {x1 + 0.003f, cy - 0.25f, zb + 0.35f}};
+                iso.face(m, 4, Color(1.0f, 0.55f * fl, 0.12f));
+                g_glows.push_back({x1 + 0.1f, cy, zb + 0.2f, 0.45f, Color(1, 0.55f, 0.15f, 0.45f * fl)});
+            }
+            break;
+        }
+        case B_FOUNDRY: {
+            iso.boxT(x0, y0, x1, y1, zb, h, W, TX_BRICKWIN, W, -1);
+            gableRoof(iso, x0, y0, x1, y1, h, 0.55f, false, R, TX_ROOF, W, TX_BRICK);
+            // roof lantern for ventilation
+            iso.boxT(x0 + 0.4f, cy - 0.2f, x1 - 0.4f, cy + 0.2f, h + 0.4f, h + 0.62f, Color(0.7f, 0.7f, 0.7f), TX_CORRUGATED, R, TX_ROOF);
+            chimney(iso, b.x + 2.4f, b.y + 0.6f, h, h + 1.1f, 0.14f, W);
+            if (b.working) {
+                float fl = 0.8f + 0.2f * std::sin(t * 7 + 1);
+                P3 m[4] = {{cx - 0.3f, y1 + 0.003f, zb + 0.05f}, {cx + 0.3f, y1 + 0.003f, zb + 0.05f}, {cx + 0.3f, y1 + 0.003f, zb + 0.55f}, {cx - 0.3f, y1 + 0.003f, zb + 0.55f}};
+                iso.face(m, 4, Color(1.0f, 0.5f * fl, 0.08f));
+                g_glows.push_back({cx, y1 + 0.1f, zb + 0.3f, 0.6f, Color(1, 0.5f, 0.1f, 0.4f * fl)});
+            }
+            break;
+        }
+        case B_ROLLING: {
+            iso.boxT(x0, y0, x1, y1, zb, h * 0.85f, Color(0.75f, 0.8f, 0.85f) * dmg, TX_CORRUGATED, W, -1);
+            gableRoof(iso, x0, y0, x1, y1, h * 0.85f, 0.35f, true, R, TX_ROOF, Color(0.75f, 0.8f, 0.85f) * dmg, TX_CORRUGATED);
+            // roll stand poking out at the front
+            float spin = b.working ? t * 4 : 0;
+            (void)spin;
+            iso.boxL(w0, x1 - 0.05f, x1 + 0.18f, cy - 0.32f, cy - 0.24f, zb, 0.5f, tintC, TX_STEEL);
+            iso.boxL(w0, x1 - 0.05f, x1 + 0.18f, cy + 0.24f, cy + 0.32f, zb, 0.5f, tintC, TX_STEEL);
+            iso.cyl(w0, {x1 + 0.06f, cy - 0.24f, 0.22f}, {x1 + 0.06f, cy + 0.24f, 0.22f}, 0.08f, 0.08f, 10, Color(0.7f, 0.72f, 0.75f), TX_STEEL);
+            iso.cyl(w0, {x1 + 0.06f, cy - 0.24f, 0.39f}, {x1 + 0.06f, cy + 0.24f, 0.39f}, 0.08f, 0.08f, 10, Color(0.7f, 0.72f, 0.75f), TX_STEEL);
+            break;
+        }
+        case B_PRESS: {
+            iso.boxT(x0, y0, x1, y1, zb, h * 0.8f, Color(0.72f, 0.78f, 0.9f) * dmg, TX_CORRUGATED, Color(0.7f, 0.7f, 0.7f) * dmg, TX_ROOF);
+            // press frame on the roof with a moving ram
+            float ram = b.working ? 0.12f * (0.5f + 0.5f * std::sin(t * 5)) : 0.1f;
+            iso.boxL(w0, cx - 0.4f, cx - 0.28f, cy - 0.3f, cy + 0.3f, h * 0.8f, h + 0.7f, tintC, TX_STEEL);
+            iso.boxL(w0, cx + 0.28f, cx + 0.4f, cy - 0.3f, cy + 0.3f, h * 0.8f, h + 0.7f, tintC, TX_STEEL);
+            iso.boxL(w0, cx - 0.45f, cx + 0.45f, cy - 0.32f, cy + 0.32f, h + 0.7f, h + 0.85f, tintC, TX_STEEL);
+            iso.boxL(w0, cx - 0.25f, cx + 0.25f, cy - 0.22f, cy + 0.22f, h + 0.25f + ram, h + 0.7f, Color(0.4f, 0.4f, 0.42f), TX_STEEL);
+            break;
+        }
+        case B_WOODSHOP: {
+            iso.boxT(x0, y0, x1, y1, zb, h * 0.8f, Color(0.95f, 0.85f, 0.72f) * dmg, TX_PLANKS, W, -1);
+            gableRoof(iso, x0, y0, x1, y1, h * 0.8f, 0.4f, false, R, TX_ROOF, Color(0.95f, 0.85f, 0.72f) * dmg, TX_PLANKS);
+            for (int r = 0; r < 2; r++)
+                for (int i = 0; i < 3 - r; i++) {
+                    float lx = x0 + 0.25f + i * 0.17f + r * 0.085f, lz = zb + 0.08f + r * 0.14f;
+                    iso.cyl(w0, {lx, y1 + 0.04f, lz}, {lx, y1 + 0.04f + 0.0f, lz}, 0.08f, 0.08f, 6, Color(0.6f, 0.42f, 0.25f));
+                    iso.cyl(w0, {lx, y0 + 0.2f, lz}, {lx, y1 - 0.4f, lz}, 0.08f, 0.08f, 7, Color(0.62f, 0.45f, 0.27f), TX_PLANKS);
+                }
+            break;
+        }
+        case B_MACHINESHOP:
+        case B_SMALLARMS:
+        case B_WHEELSHOP:
+        case B_ENGINEWORKS:
+        case B_GUNWORKS:
+        case B_ASSEMBLY: {
+            float wallH = h * 0.85f;
+            iso.boxT(x0, y0, x1, y1, zb, wallH, W, TX_BRICKWIN, W, -1);
+            iso.diamondT(TX_ROOF, x0, y0, x1, y1, wallH, R * 0.9f, 0.5f);
+            sawtoothRoof(iso, x0, y0, x1, y1, wallH, std::max(2, (int)std::round((y1 - y0) / 0.6f)), R);
+            // a coloured band so the lines can be told apart
+            iso.boxL(w0, x0 - 0.005f, x1 + 0.005f, y0 - 0.005f, y1 + 0.005f, wallH - 0.08f, wallH, tintC, TX_STEEL);
+            if (b.type == B_ENGINEWORKS) chimney(iso, b.x + 0.6f, b.y + 0.6f, wallH, h + 1.05f, 0.11f, W);
+            if (b.type == B_ASSEMBLY) { // big doors facing the front
+                iso.boxL(w0, x1, x1 + 0.02f, cy - 0.75f, cy + 0.75f, zb, 1.2f, Color(0.45f, 0.45f, 0.42f), TX_CORRUGATED);
+                iso.boxL(w0, x1 - 0.02f, x1 + 0.06f, cy - 0.85f, cy + 0.85f, 1.2f, 1.32f, Color(0.3f, 0.3f, 0.3f), TX_STEEL);
+            }
+            if (b.type == B_WHEELSHOP)
+                for (int i = 0; i < 3; i++) {
+                    float wz = zb + 0.05f + i * 0.07f;
+                    iso.cyl(w0, {x1 + 0.2f, cy, wz}, {x1 + 0.2f, cy, wz + 0.06f}, 0.15f, 0.15f, 10, Color(0.3f, 0.3f, 0.3f), TX_RUBBER);
+                }
+            if (b.type == B_GUNWORKS)
+                for (int i = 0; i < 3; i++) {
+                    float by = y0 + 0.3f + i * 0.2f;
+                    iso.cyl(w0, {x1 + 0.08f, by, zb + 0.08f}, {x1 + 0.08f, by + 0.0f, zb + 0.08f}, 0.03f, 0.03f, 6, Color(0.3f, 0.3f, 0.3f));
+                    iso.cyl(w0, {x0 + 0.2f, y1 + 0.12f + i * 0.0f, zb + 0.06f + i * 0.07f}, {x1 - 0.2f, y1 + 0.12f, zb + 0.06f + i * 0.07f}, 0.035f, 0.03f, 8,
+                            Color(0.45f, 0.47f, 0.45f), TX_STEEL);
+                }
+            break;
+        }
+        default:
+            iso.boxT(x0, y0, x1, y1, zb, h, tintC, TX_CORRUGATED, R, TX_ROOF);
+            break;
+    }
+    if (isMachine(b.type)) {
+        float lz = b.type == B_FURNACE ? 0.7f : (b.type == B_PRESS ? h * 0.8f : h);
+        if (b.type == B_FOUNDRY) lz = h;
+        statusLight(iso, x1 - 0.2f, y1 - 0.2f, lz, b);
+    }
+}
+
+// ------------------------------------------------------------------ units
+static bool inTrench(Game& g, float x, float y) {
+    int bi = g.at((int)std::floor(x), (int)std::floor(y));
+    return bi >= 0 && g.buildings[bi].type == B_TRENCH;
+}
+
+static float recoilOf(const Game& g, const Unit& u) {
+    if (u.w1 < W_GUN1) return 0;
+    float dt = g.time - u.lastFired;
+    return dt >= 0 && dt < 0.45f ? 1.0f - dt / 0.45f : 0.0f;
+}
+
+static void drawUnit(App& a, Iso& iso, const Unit& u) {
+    Game& g = a.g;
+    Faction f = u.team == 0 ? g.faction : g.enemyFaction;
+    float hit = u.flash > 0 ? std::min(1.0f, u.flash / 0.15f) : 0.0f;
+    if (u.kind == UK_INF) {
+        static const float fx[6] = {0.2f, -0.2f, 0.0f, -0.4f, 0.4f, -0.15f};
+        static const float fy[6] = {-0.26f, 0.26f, 0.0f, -0.32f, 0.32f, 0.5f};
+        bool engaged = !u.moving && (u.target >= 0 || g.time - u.lastFired < 2.0f);
+        float face = u.moving ? u.facing : u.turret;
+        float ca = std::cos(u.facing), sa = std::sin(u.facing);
+        for (int i = 0; i < u.men; i++) {
+            float lx = fx[i % 6], ly = fy[i % 6];
+            float ox = u.x + lx * ca - ly * sa, oy = u.y + lx * sa + ly * ca;
+            bool tr = inTrench(g, ox, oy);
+            float z = tr ? -0.2f : 0.0f;
+            int weapon = W_RIFLE, pose;
+            bool special = i == 0 && (u.w1 == W_MG || u.w1 == W_ATRIFLE);
+            if (special) weapon = u.w1;
+            if (u.moving) pose = SP_WALK;
+            else if (special) pose = tr ? SP_AIM : SP_PRONE;
+            else if (engaged) pose = tr ? SP_AIM : (i % 2 ? SP_KNEEL : SP_AIM);
+            else pose = SP_STAND;
+            if (special && tr) z = -0.2f;
+            drawSoldier(iso, ox, oy, z, face, f, pose, u.bob * 9 + i * 1.7f, weapon, hit);
+        }
+        return;
+    }
+    ModelFx fx;
+    fx.hit = hit;
+    fx.recoil = recoilOf(g, u);
+    if (u.kind == UK_ATGUN) {
+        Look L = u.look;
+        if (L.kind != LK_ATGUN) { L.kind = LK_ATGUN; L.gun = std::max(1, u.gunTier); L.faction = f; L.paint = f == F_GERMANY ? PT_GREY : PT_GREEN; }
+        if (u.towed && u.moving) {
+            // limbered behind a truck: the trail is hitched, the muzzle points backwards, the crew rides along
+            float ca = std::cos(u.facing), sa = std::sin(u.facing);
+            drawTruckModel(iso, u.x + ca * 1.15f, u.y + sa * 1.15f, u.facing, f, u.trackPhase, fx);
+            ModelFx gfx = fx;
+            gfx.recoil = 0;
+            drawATGunModel(iso, L, u.x - ca * 0.15f, u.y - sa * 0.15f, u.facing + PI_F, u.facing + PI_F, 0, gfx);
+        } else {
+            drawATGunModel(iso, L, u.x, u.y, u.facing, u.turret, u.men, fx);
+        }
+        return;
+    }
+    Look L = u.look;
+    drawVehicleModel(iso, L, u.x, u.y, u.facing, u.turret, u.trackPhase, fx);
+}
+
+// rough muzzle position for flashes
+static P3 muzzleOf(const Unit& u) {
+    float ca = std::cos(u.turret), sa = std::sin(u.turret);
+    if (u.kind == UK_INF) return {u.x + ca * 0.35f, u.y + sa * 0.35f, 0.3f};
+    if (u.kind == UK_ATGUN) {
+        float big = 0.75f + 0.1f * std::clamp(u.gunTier, 1, 5);
+        float l = 0.04f + gunLength(std::clamp(u.gunTier, 1, 5)) + 0.03f;
+        return {u.x + ca * l, u.y + sa * l, 0.085f * big + 0.08f * big};
+    }
+    const Look& L = u.look;
+    if (L.kind == LK_HALFTRACK) return {u.x + ca * 0.4f, u.y + sa * 0.4f, 0.45f};
+    if (L.kind == LK_ARMCAR) return {u.x + ca * 0.3f, u.y + sa * 0.3f, 0.36f};
+    float fx = std::cos(u.facing) * L.turretX * L.len, fy = std::sin(u.facing) * L.turretX * L.len;
+    float l = 0.25f * L.turretS + gunLength(L.gun);
+    return {u.x + fx + ca * l, u.y + fy + sa * l, L.trackH + L.hullH + 0.07f * L.turretS};
+}
+
+// ------------------------------------------------------------------ main
+void drawWorld(App& a, Batch& b) {
+    Game& g = a.g;
+    Iso iso{a.cam, b};
+    g_glows.clear();
+    // ---- opaque pass (any order; the depth buffer sorts it out)
+    b.mode(DM_OPAQUE);
+    drawGround(a, iso);
+    float bm = 300 * a.cam.zoom + 60;
+    for (int i = 0; i < (int)g.buildings.size(); i++) {
+        const Building& bd = g.buildings[i];
+        if (!bd.alive) continue;
+        V2 c = a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f);
+        if (!onScreen(a.cam, c, bd.type == B_BELT ? 60 * a.cam.zoom + 20 : bm)) continue;
+        if (bd.type == B_BELT) {
+            drawBelt(a, iso, bd);
+            drawBeltItems(iso, bd);
+        } else if (bd.type == B_TRENCH) drawTrench(a, iso, bd);
+        else drawBuilding(a, iso, i);
+    }
+    drawVegetation(a, iso);
+    drawTrainModel(iso, g.train);
+    for (auto& w : g.wrecks) {
+        if (!onScreen(a.cam, a.cam.toScreen(w.x, w.y), 160 * a.cam.zoom)) continue;
+        ModelFx fx;
+        fx.burnt = 1;
+        if (w.look.kind == LK_ATGUN) drawATGunModel(iso, w.look, w.x, w.y, w.facing, w.turret + 0.3f, 0, fx);
+        else drawVehicleModel(iso, w.look, w.x, w.y, w.facing, w.turret, 0, fx);
+    }
+    for (auto& u : g.units) {
+        if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 160 * a.cam.zoom)) continue;
+        drawUnit(a, iso, u);
+    }
+    // rally point flag
+    {
+        float rx = g.rallyX, ry = g.rallyY;
+        Xf w0(0, 0, 0, 0);
+        iso.cyl(w0, {rx, ry, 0}, {rx, ry, 1.0f}, 0.02f, 0.02f, 5, Color(0.2f, 0.2f, 0.2f));
+        P3 fl[3] = {{rx, ry, 1.0f}, {rx, ry, 0.72f}, {rx + 0.3f, ry - 0.3f, 0.86f}};
+        iso.face(fl, 3, Color(0.3f, 0.6f, 1.0f));
+    }
+    // selection rings
+    for (auto& u : g.units) {
+        if (!u.selected) continue;
+        float r = u.kind == UK_VEHICLE ? 0.85f : (u.kind == UK_ATGUN ? 0.75f : 0.6f);
+        V2 p[20];
+        for (int i = 0; i < 20; i++) {
+            float an = i * 2 * PI_F / 20;
+            p[i] = a.cam.toScreen(u.x + std::cos(an) * r, u.y + std::sin(an) * r, 0.02f);
+        }
+        for (int i = 0; i < 20; i++) b.line(p[i], p[(i + 1) % 20], 2, Color(1, 0.9f, 0.2f, 1));
+    }
+
+    // ---- translucent pass: decals, shadows, smoke, flashes, tracers, ghosts
+    b.mode(DM_TRANSLUCENT);
+    drawGroundDecals(a, iso);
+    // soft contact shadows (sun from the upper left: shadows fall right and down the screen)
+    for (auto& u : g.units) {
+        if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 120 * a.cam.zoom)) continue;
+        if (u.kind == UK_INF) {
+            float ca = std::cos(u.facing), sa = std::sin(u.facing);
+            (void)ca; (void)sa;
+            groundDecal(iso, TX_PUFF, u.x - 0.06f, u.y + 0.08f, 0.55f, 0.55f, 0, 0.004f, Color(0, 0, 0, 0.28f));
+        } else {
+            float len = u.kind == UK_VEHICLE ? u.look.len : 1.0f, wid = u.kind == UK_VEHICLE ? u.look.wid : 0.7f;
+            groundDecal(iso, TX_PUFF, u.x - 0.12f, u.y + 0.16f, len * 0.75f, wid * 0.85f, u.facing, 0.004f, Color(0, 0, 0, 0.45f));
+        }
+    }
+    for (auto& w : g.wrecks)
+        groundDecal(iso, TX_PUFF, w.x, w.y, 1.0f, 0.8f, w.facing, 0.0035f, Color(0.02f, 0.02f, 0.02f, 0.55f)); // scorched earth
+    // building shadows: the footprint swept along the sun direction
+    for (auto& bd : g.buildings) {
+        if (!bd.alive || bd.type == B_BELT || bd.type == B_TRENCH || bd.type == B_INSERTER) continue;
+        float h = BDEFS[bd.type].height;
+        if (bd.type == B_PLATFORM) h = 1.2f;
+        float ox = -0.30f * h * 0.55f, oy = 0.42f * h * 0.55f;
+        float X0 = bd.x + 0.05f, Y0 = bd.y + 0.05f, X1 = bd.x + bd.w - 0.05f, Y1 = bd.y + bd.h - 0.05f;
+        P3 hex[6] = {{X0, Y0, 0.004f}, {X1, Y0, 0.004f}, {X1, Y1, 0.004f}, {X1 + ox, Y1 + oy, 0.004f}, {X0 + ox, Y1 + oy, 0.004f}, {X0 + ox, Y0 + oy, 0.004f}};
+        V2 s[6];
+        for (int i = 0; i < 6; i++) s[i] = a.cam.toScreen(hex[i].x, hex[i].y, hex[i].z);
+        for (int i = 1; i < 5; i++) b.tri(s[0], s[i], s[i + 1], Color(0, 0, 0, 0.3f));
+    }
+    // front line marker
+    iso.line3(FRONT_X, 0, 0.01f, FRONT_X, MAP_H, 0.01f, 2.5f, Color(0.8f, 0.2f, 0.15f, 0.5f));
+    // smoke, dust and steam, far to near
+    {
+        std::vector<int> order(g.puffs.size());
+        for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
+        std::sort(order.begin(), order.end(), [&](int p, int q) {
+            const Puff& A = g.puffs[p];
+            const Puff& B = g.puffs[q];
+            return A.x + A.y + A.z < B.x + B.y + B.z;
+        });
+        for (int i : order) {
+            const Puff& p = g.puffs[i];
+            float life = p.t / p.life;
+            float al = p.col.a * std::min(1.0f, p.t * 5) * (1 - life) * (1 - life * 0.3f);
+            if (al <= 0.005f) continue;
+            iso.sprite(TX_PUFF, p.x, p.y, p.z, p.size, p.col.withA(al), (i % 7) * 0.9f + p.t * 0.3f);
+        }
+    }
+    for (auto& gl : g_glows) iso.sprite(TX_PUFF, gl.x, gl.y, gl.z, gl.size, gl.c);
+    // explosions: a bright flash and a fireball
+    for (auto& bmb : g.booms) {
+        float k = std::clamp(bmb.t / 0.9f, 0.0f, 1.0f); // 1 at the start
+        iso.sprite(TX_PUFF, bmb.x, bmb.y, 0.2f + (1 - k) * 0.4f, bmb.size * (0.6f + 0.8f * (1 - k)), Color(1, 0.6f, 0.2f, 0.9f * k));
+        iso.sprite(TX_PUFF, bmb.x, bmb.y, 0.15f, bmb.size * 0.5f * k, Color(1, 0.95f, 0.7f, k));
+    }
+    // muzzle flashes
+    for (auto& u : g.units) {
+        float dt = g.time - u.lastFired;
+        if (dt < 0 || dt > 0.08f) continue;
+        P3 m = muzzleOf(u);
+        float s = u.kind == UK_INF ? 0.12f : (u.w1 >= W_GUN1 ? 0.3f + 0.05f * u.gunTier : 0.15f);
+        float k = 1 - dt / 0.08f;
+        iso.sprite(TX_PUFF, m.x, m.y, m.z, s * (0.7f + 0.5f * k), Color(1, 0.8f, 0.35f, 0.95f * k));
+    }
+    for (auto& t : g.tracers) {
+        float al = std::min(1.0f, t.t / 0.08f);
+        Color c = t.big > 0.9f ? Color(1, 0.85f, 0.4f, al) : Color(1, 0.95f, 0.6f, 0.7f * al);
+        iso.line3(t.x0, t.y0, t.z0, t.x1, t.y1, t.z1, t.big > 0.9f ? 3.0f : (t.big > 0.4f ? 2.0f : 1.2f), c);
+    }
+    // placement ghost
+    if (a.screen == SCR_GAME && a.tool != B_NONE && a.hx >= 0) {
+        const BuildingDef& d = BDEFS[a.tool];
+        std::string why;
+        bool ok = g.canPlace(a.tool, a.hx, a.hy, a.buildDir, &why);
+        Color c = ok ? Color(0.3f, 1, 0.4f, 0.4f) : Color(1, 0.3f, 0.25f, 0.4f);
+        iso.box((float)a.hx, (float)a.hy, (float)(a.hx + d.w), (float)(a.hy + d.h), 0, std::max(0.05f, d.height * 0.6f), c);
+        if (a.tool == B_BELT || a.tool == B_INSERTER) {
+            float cx = a.hx + 0.5f, cy = a.hy + 0.5f;
+            float dx = (float)DX[a.buildDir], dy = (float)DY[a.buildDir];
+            iso.line3(cx - dx * 0.3f, cy - dy * 0.3f, 0.3f, cx + dx * 0.4f, cy + dy * 0.4f, 0.3f, 4, Color(1, 1, 0.3f));
+        }
+    }
+    if (a.screen == SCR_GAME && a.clearMode && a.hx >= 0) {
+        int bi = g.at(a.hx, a.hy);
+        if (bi >= 0 && g.buildings[bi].type == B_BELT)
+            iso.box((float)a.hx, (float)a.hy, a.hx + 1.0f, a.hy + 1.0f, 0, 0.12f, Color(0.3f, 0.7f, 1.0f, 0.35f));
+        else iso.diamond((float)a.hx, (float)a.hy, a.hx + 1.0f, a.hy + 1.0f, 0.01f, Color(0.3f, 0.7f, 1.0f, 0.25f));
+    }
+    if (a.screen == SCR_GAME && a.bulldoze && a.hx >= 0) {
+        int bi = g.at(a.hx, a.hy);
+        if (bi >= 0) {
+            const Building& bd = g.buildings[bi];
+            iso.box((float)bd.x, (float)bd.y, (float)(bd.x + bd.w), (float)(bd.y + bd.h), 0, BDEFS[bd.type].height + 0.05f, Color(1, 0.2f, 0.1f, 0.35f));
+        } else iso.diamond((float)a.hx, (float)a.hy, a.hx + 1.0f, a.hy + 1.0f, 0.01f, Color(1, 0.2f, 0.1f, 0.3f));
+    }
+
+    // ---- 2D overlay pass
+    b.mode(DM_2D);
+    if (a.selB >= 0 && a.selB < (int)g.buildings.size() && g.buildings[a.selB].alive) {
+        const Building& bd = g.buildings[a.selB];
+        V2 p0 = a.cam.toScreen((float)bd.x, (float)bd.y), p1 = a.cam.toScreen((float)(bd.x + bd.w), (float)bd.y);
+        V2 p2 = a.cam.toScreen((float)(bd.x + bd.w), (float)(bd.y + bd.h)), p3 = a.cam.toScreen((float)bd.x, (float)(bd.y + bd.h));
+        Color yc(1, 0.9f, 0.2f);
+        b.line(p0, p1, 2, yc); b.line(p1, p2, 2, yc); b.line(p2, p3, 2, yc); b.line(p3, p0, 2, yc);
+    }
+    for (auto& u : g.units) {
+        bool show = u.hp < u.maxHp || u.selected || u.team == 1;
+        if (!show) continue;
+        float hz = u.kind == UK_VEHICLE ? u.look.trackH + u.look.hullH + 0.55f : (u.kind == UK_ATGUN ? 0.85f : 0.75f);
+        V2 p = a.cam.toScreen(u.x, u.y, hz);
+        if (!onScreen(a.cam, p, 40)) continue;
+        float w = 34 * std::max(0.6f, a.cam.zoom), h = 4;
+        float f = std::max(0.0f, u.hp / u.maxHp);
+        b.rect(p.x - w * 0.5f - 1, p.y - 1, p.x + w * 0.5f + 1, p.y + h + 1, Color(0, 0, 0, 0.6f));
+        Color hc = u.team == 0 ? Color(0.3f, 0.85f, 0.35f) : Color(0.9f, 0.25f, 0.2f);
+        b.rect(p.x - w * 0.5f, p.y, p.x - w * 0.5f + w * f, p.y + h, hc);
+    }
+    for (auto& bd : g.buildings) {
+        if (!bd.alive || bd.type == B_BELT || bd.type == B_INSERTER) continue;
+        const BuildingDef& d = BDEFS[bd.type];
+        V2 p = a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f, d.height + 0.6f);
+        if (!onScreen(a.cam, p, 60)) continue;
+        float w = 20.0f * bd.w * a.cam.zoom + 10;
+        if (bd.hp < d.hp * 0.999f) {
+            float f = std::max(0.0f, bd.hp / d.hp);
+            b.rect(p.x - w * 0.5f - 1, p.y - 1, p.x + w * 0.5f + 1, p.y + 5, Color(0, 0, 0, 0.6f));
+            b.rect(p.x - w * 0.5f, p.y, p.x - w * 0.5f + w * f, p.y + 4, Color(0.95f, 0.5f, 0.2f));
+        }
+        if (isMachine(bd.type) && bd.working) {
+            V2 q = a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f, d.height + 0.3f);
+            b.rect(q.x - w * 0.5f - 1, q.y - 1, q.x + w * 0.5f + 1, q.y + 4, Color(0, 0, 0, 0.5f));
+            b.rect(q.x - w * 0.5f, q.y, q.x - w * 0.5f + w * std::min(1.0f, bd.progress), q.y + 3, Color(0.4f, 0.8f, 1.0f));
+        }
+    }
+    if (a.boxSel) {
+        Color c(0.4f, 1, 0.5f, 0.9f);
+        float x0 = a.boxX0, y0 = a.boxY0, x1 = a.mx, y1 = a.my;
+        b.rect(std::min(x0, x1), std::min(y0, y1), std::max(x0, x1), std::max(y0, y1), Color(0.4f, 1, 0.5f, 0.12f));
+        b.line({x0, y0}, {x1, y0}, 1, c); b.line({x1, y0}, {x1, y1}, 1, c);
+        b.line({x1, y1}, {x0, y1}, 1, c); b.line({x0, y1}, {x0, y0}, 1, c);
+    }
+}
+
+// ------------------------------------------------------------------ text overlay (ImGui background list)
+void drawWorldOverlay(App& a) {
+    Game& g = a.g;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    auto col = [](Color c) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a)); };
+    if (a.cam.zoom > 0.5f) {
+        for (auto& bd : g.buildings) {
+            if (!bd.alive || bd.type == B_BELT || bd.type == B_INSERTER || bd.type == B_TRENCH) continue;
+            const BuildingDef& d = BDEFS[bd.type];
+            V2 p = a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f, d.height + 0.15f);
+            if (!onScreen(a.cam, p)) continue;
+            std::string label = d.name;
+            if (bd.type == B_PLATFORM) label = std::string(itemName(bd.filter, g.faction)) + " " + std::to_string(bd.out[bd.filter]);
+            else if (bd.type == B_ASSEMBLY && bd.design >= 0 && bd.design < (int)g.designs.size()) label = "Assembly: " + g.designs[bd.design].name;
+            else if (isMachine(bd.type) && bd.recipe >= 0) label = RECIPES[bd.recipe].name;
+            ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+            dl->AddRectFilled(ImVec2(p.x - ts.x * 0.5f - 3, p.y - ts.y - 1), ImVec2(p.x + ts.x * 0.5f + 3, p.y + 1), IM_COL32(0, 0, 0, 110), 3);
+            dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y - ts.y), IM_COL32(235, 235, 220, 255), label.c_str());
+        }
+    }
+    for (auto& f : g.ftexts) {
+        V2 p = a.cam.toScreen(f.x, f.y, 1.2f + (2.0f - f.t) * 0.6f);
+        float al = std::min(1.0f, f.t);
+        ImVec2 ts = ImGui::CalcTextSize(f.text.c_str());
+        dl->AddText(ImVec2(p.x - ts.x * 0.5f + 1, p.y + 1), IM_COL32(0, 0, 0, (int)(200 * al)), f.text.c_str());
+        dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y), col(f.col.withA(al)), f.text.c_str());
+    }
+    if (a.screen == SCR_GAME) {
+        for (auto& u : g.units) {
+            if (std::hypot(u.x - a.hover.x, u.y - a.hover.y) < 0.6f || (u.selected && a.cam.zoom > 0.7f)) {
+                V2 p = a.cam.toScreen(u.x, u.y, u.kind == UK_VEHICLE ? 1.4f : 1.1f);
+                ImVec2 ts = ImGui::CalcTextSize(u.name.c_str());
+                dl->AddText(ImVec2(p.x - ts.x * 0.5f + 1, p.y + 1), IM_COL32(0, 0, 0, 200), u.name.c_str());
+                dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y), u.team == 0 ? IM_COL32(200, 255, 200, 255) : IM_COL32(255, 190, 180, 255),
+                            u.name.c_str());
+            }
+        }
+    }
+    if (g.train.state >= 2) {
+        V2 p = a.cam.toScreen(1.0f, g.train.y - 1.0f, 1.9f);
+        const char* s = g.train.state == 3 ? "Unloading" : (g.train.state == 2 ? "Arriving" : "Departing");
+        dl->AddText(ImVec2(p.x - 25, p.y), IM_COL32(255, 255, 200, 255), s);
+    }
+}
+
+// ------------------------------------------------------------------ design bureau preview (3D, rendered after ImGui)
+void drawDesignPreview3D(App& a, Batch& b, const Design& d, float x, float y, float w, float h, float spin) {
+    Camera cam;
+    cam.sw = (int)w;
+    cam.sh = (int)h;
+    cam.ox = x;
+    cam.oy = y;
+    DesignStats s = computeStats(d, a.g.tech, a.g.faction);
+    float size = d.kind == DK_ATGUN ? 1.0f : s.look.len + 0.35f;
+    cam.zoom = std::min(w * 0.5f, h) / (size * 64.0f) * 2.9f * a.pvZoom;
+    cam.centerOn(0, 0);
+    cam.y -= 0.2f * Z_PX; // centre on the middle of the model, not its footprint
+    Iso iso{cam, b};
+    b.mode(DM_OPAQUE);
+    // a small concrete pad
+    float pad = std::max(size, 0.9f) * 0.55f;
+    iso.diamondT(TX_CONCRETE, -pad, -pad, pad, pad, -0.001f, Color(0.8f, 0.8f, 0.8f), 0.5f);
+    ModelFx fx;
+    float face = spin;
+    if (d.kind == DK_ATGUN) {
+        drawATGunModel(iso, s.look, 0, 0, face, face, (int)d.bp.parts.size(), fx);
+        b.mode(DM_2D);
+        return;
+    }
+    bool xray = a.pvXray;
+    if (xray) {
+        // the interior: every seat and module as a coloured block, then the hull as glass around it
+        Xf f(0, 0, 0, face);
+        const float T = 1.0f / M_PER_TILE;
+        for (int i = 0; i < (int)d.bp.parts.size(); i++) {
+            float bx[6];
+            partBox(d, d.bp.parts[i], bx);
+            Color c = PARTS[d.bp.parts[i].type].col;
+            for (int k : s.badParts) if (k == i) c = Color(1, 0.25f, 0.2f);
+            if (i == a.pvSelPart) c = Color(1, 1, 0.55f);
+            iso.boxL(f, bx[0] * T, bx[1] * T, bx[2] * T, bx[3] * T, bx[4] * T, bx[5] * T, c);
+        }
+        float br[6];
+        if (breechBox(d, br)) iso.boxL(f, br[0] * T, br[1] * T, br[2] * T, br[3] * T, br[4] * T, br[5] * T, Color(0.35f, 0.36f, 0.38f), TX_STEEL);
+        b.mode(DM_TRANSLUCENT);
+        fx.alpha = 0.28f;
+    }
+    drawVehicleModel(iso, s.look, 0, 0, face, face, 0, fx);
+    b.mode(DM_2D);
+}

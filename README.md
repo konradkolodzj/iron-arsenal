@@ -1,0 +1,186 @@
+# Iron Arsenal
+
+An isometric WW2 factory-defence game in C++17 / OpenGL.
+Factory-builder production (belts, inserters, trains) + HOI4-style economy (money, workers,
+production efficiency) + tactical battles against enemy waves, with AT guns, half-tracks and
+tanks that **you design**.
+
+Play as **Germany** or the **Soviet Union**. Intel tells you what the next wave brings and
+when it attacks. Survive 12 waves to break the offensive (endless after that).
+
+**Graphics.** Everything is drawn as lit, textured 3D meshes over an 80×52 isometric map. A depth
+buffer handles the sorting, and all textures are generated at startup, so the game has no asset
+files.
+- Vehicles are modelled from their real layouts: sloped or boxy hulls, tracks that scroll as they
+  drive, road wheels by suspension type (leaf bogies, Christie, torsion bar, interleaved), turrets
+  shaped like the real ones (Panzer III/IV, Tiger, T-26, T-34 "hex nut", T-34-85/KV), skirts,
+  muzzle brakes and camouflage.
+- Soldiers have legs, arms, heads, faction helmets and uniforms, and walk, aim, kneel or go prone
+  (MG and AT-rifle gunners).
+- The steam train has turning wheels and moving rods. It slows into the station and then pulls
+  away, with smoke and steam.
+- There are smoke, muzzle flashes, burning wrecks, craters, trees and soft shadows.
+
+## Build
+
+Requirements: CMake 3.18+, a C++17 compiler, git (CMake downloads GLFW 3.4 and Dear ImGui 1.91.5).
+
+### Windows (Visual Studio 2022/2026)
+```powershell
+cmake -S . -B build
+cmake --build build --config Release
+.\build\Release\iron_arsenal.exe
+```
+Tip: if the folder path is very long, MSBuild can fail with `FTK1011`. Put the build folder
+on a short path, for example `cmake -S . -B C:\b\ironarsenal`.
+
+### Linux (Debian/Ubuntu)
+```bash
+sudo apt install build-essential cmake git libgl1-mesa-dev xorg-dev
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/iron_arsenal
+```
+If GLFW 3.3+ is already installed (`libglfw3-dev`), CMake uses it. GLFW is built for X11 only
+by default, which also works under XWayland. Add `-DGLFW_BUILD_WAYLAND=ON` for native Wayland.
+
+## How to play
+
+| Input | Action |
+|---|---|
+| WASD / arrows / middle-drag | pan |
+| Mouse wheel | zoom |
+| Left click / drag | select building or unit / box-select units |
+| Right click | move selected units (cancels the build tool) |
+| R | rotate placement (or the selected belt) |
+| X / C / T / Esc | bulldoze / empty belts / set rally point / cancel |
+| Space, 1, 2, 3 | pause, 1x, 2x, 4x speed |
+| F1 | help |
+
+**Production chain**
+
+```
+Train ─► Unloading platform ─► belts
+Iron ore + Coal ─► Blast furnace ─► Steel
+Steel ─► Rolling mill ─► Plate ─► Bending press ─► Hull sections
+Steel (+coal) ─► Foundry ─► Turret castings / Track links
+Steel ─► Machine shop ─► Mechanical parts / Rifle barrels
+Timber ─► Woodshop ─► Rifle stocks
+Barrel + stock ─► Small arms workshop ─► Carbines (1+1) / AT rifles (3 barrels + 1 stock)
+                                          MGs (2 barrels + mech parts + stock) ─► HQ armory ─► recruit
+Steel + Rubber ─► Wheel shop ─► Road wheels
+Mech parts + Steel ─► Engine works ─► Engines
+Steel + Mech parts ─► Gun works ─► Gun barrels (tier I-V, unlocked by surviving waves)
+All parts ─► Assembly hall (selected design) ─► vehicle drives to the rally point
+```
+
+- Belts pointing **into** a machine feed it. Belts leading **away** take its output.
+- **Belts have two lanes**, like Factorio, so one belt can carry two products, one on each side:
+  - Straight on and round a corner, an item keeps its lane.
+  - A belt joining another **from the side** puts everything on the **near lane**. So feed coal in from
+    one side and ore from the other, and the main belt carries coal on one lane and ore on the other.
+    (A belt meeting the *end* of another, with nothing behind it, is just a corner.)
+  - An inserter beside a belt drops onto the **far lane**. Inserters pick from either lane.
+  - A machine putting out onto a belt fills both lanes.
+- **Emptying belts**: the *Clear belts* tool (C) empties every belt you click or drag over, and
+  Shift+click empties the whole connected line. The inspector of a selected belt shows both lanes and has
+  *Empty belt* and *Empty whole line* buttons. *Empty ALL belts* is under Tools. The items go back to the
+  HQ warehouse, nothing is lost.
+- Inserters move only items the target can use, so a mixed main belt works.
+- Machines need **workers** (Labour window). Too few workers slow every machine down.
+- Each line gains **production efficiency** with practice (60% up to 100%). Changing the recipe resets it.
+- The HQ is also your **warehouse**: anything belted in is stocked, and inserters next to it can feed
+  machines from that stock. Each machine has an **HQ stock limit** (inspector slider) and pauses when the
+  HQ already holds that many of its product, so lines don't overproduce.
+- **Trains window**: order wagons of ore, coal, timber, rubber, or imported engines and gun barrels.
+  A *standing order* resupplies only the cargo whose platforms are down to a third full. Cargo the
+  platforms can't take is sent back and refunded.
+- **Armory**: recruit squads with the weapons in stock, buy trucks (they tow AT guns), sell surplus
+  (at a loss, so it isn't a money machine).
+
+**Economy.** State funding is 220/min plus 20 for every wave survived. Each repelled wave pays a bonus
+(250 + 100 × wave). Upkeep per minute: workers 2, soldiers 1 per man, trucks 2, AT guns 5, vehicles 8.
+At zero funds unpaid workers slow to half speed, so an army can't outgrow its economy.
+
+**Waves.** Intel shows the next wave's composition and countdown (first at 7:00, then every 5:30).
+The enemy keeps to its schedule: a wave you haven't finished off is still fighting when the next
+arrives. Armour enters from wave 3 (armoured car), rifles can't hurt it, so have AT rifle teams
+ready, then AT guns. Each repelled wave unlocks tech (bigger guns, half-tracks, medium/heavy hulls,
+torsion bars, cast turrets, wide tracks).
+- **Design Bureau (a small CAD editor).** Every tank, half-track and AT gun is a blueprint you edit in
+  three orthographic views (side, front, top) and a live 3D view (x-ray shows the parts inside).
+  - **Shape the hull and turret** by dragging the square handles: length, width, the height of the lower
+    and upper hull, the turret's position, size and height. Tick *Snap* for round numbers.
+  - **Every plate is separate**: click a coloured edge to select it (upper and lower front plate, upper
+    and lower side, upper and lower rear, roof, floor, turret front/side/rear/roof), then set its
+    thickness and its slope. Dragging a plate's corner handle tilts it too. The colour shows the
+    thickness (thin = red, thick = green) and each plate is labelled `mm/angle`.
+  - **Seats and modules**: drag driver, gunner, loader, commander, radio operator/bow MG, passenger
+    seats, engine, transmission, fuel tanks, ammo racks and the radio set from the palette into any view,
+    or click one to drop it in the nearest free spot. Drag to move, right-click to remove, Ctrl+Z undoes.
+    A part with a red outline doesn't fit: it is outside the armour, overlaps another part or the gun
+    breech, or is in the wrong place (the gunner and loader belong in the turret, the driver in the hull).
+  - Welded or cast turret, casemate (no turret: the gun goes through the glacis), open-top hulls.
+    The turret ring has to be big enough for the gun and the breech has to fit inside.
+  - AT guns: place the crew around the gun and size and slope the shield; crew behind it are protected.
+  - Half-tracks carry passenger seats: the squad dismounts at the rally point.
+  - **Layout matters in battle.** A shell that penetrates travels on through the vehicle (APHE and
+    APCBC burst inside) and hits what is on its path: dead crew are replaced by the others (a short
+    stun, slower reload without a loader, worse spotting without a commander); an ammo rack can
+    detonate; fuel tanks and the engine can catch fire; an engine or transmission hit immobilises.
+    With fewer than two crew left the vehicle is knocked out. Open-top crews can be shot by rifles.
+  - Start from a preset (Pz II / T-26, SdKfz 251 / ZiS-22, Pz III / T-34, StuG / SU-85, Tiger / KV, PaK 36 /
+    53-K) or Auto-arrange the parts. The Stats tab shows weight, speed, ground pressure, suspension load,
+    the bill of materials and any reason the design can't be built yet.
+- **Armour model (War Thunder style).** Every hull and turret face has a thickness *and* a slope.
+  A shell hitting a face meets a compound angle (plate slope combined with the angle of attack),
+  so the armour it must go through is thicker than the plate.
+  - Shell types change this: APCBC normalises (turns into the plate) a few degrees.
+  - A shell much wider than the plate overmatches it and ignores the slope.
+  - At steep angles shells ricochet.
+  - Penetration drops with range, except for HEAT.
+  - So a 30 mm plate at 60° (60 mm along the shot, and many bounces) beats a flat 40 mm plate.
+  - Which face gets hit depends on how the target is angled, and turret hits are rolled
+    separately. Floating text reports *Penetrated / Ricochet / No pen* with the numbers.
+
+  In the Design Bureau each selected plate shows its line-of-sight thickness and a table of what each
+  enemy gun does to it head-on and angled 30°. Sloped plates weigh more
+  per mm, but buy far more protection per tonne. Flanking still matters.
+  Trenches protect infantry and gun crews. AT guns, and infantry in trenches, stay **concealed**
+  (spotted only at about half range) until they move or fire. Idle defenders hold their post and only
+  step a few tiles out to engage; dug-in troops never leave their trench.
+
+**Interface.** The UI uses Roboto (embedded in the exe) and scales with the window: 100% at 1600×900,
+bigger when the window is bigger (maximised on a 1440p screen it is 160%), down to 75% for small windows.
+
+## Source layout
+
+| File | Contents |
+|---|---|
+| `src/defs.*` | items, buildings, recipes, weapons, blueprint data model, enemy roster |
+| `src/blueprint.cpp` | blueprint geometry, part placement rules, design stats, presets |
+| `src/designer.cpp` | the Design Bureau editor (views, handles, drag and drop) |
+| `src/game.*` | factory simulation, trains, economy, waves |
+| `src/battle.cpp` | units, targeting, ballistics, shell paths through crew and modules |
+| `src/render.*` | batched OpenGL 1.1 renderer (depth buffer, per-texture batches), isometric camera, mesh helpers |
+| `src/tex.cpp` | procedural textures (grass, brick, camouflage, tracks, smoke...) |
+| `src/models.*` | 3D models: tanks, half-tracks, armoured cars, AT guns, trucks, soldiers, the train |
+| `src/draw.cpp` | world drawing: ground, buildings, units, effects, 3D design preview |
+| `src/ui.cpp` | Dear ImGui interface |
+| `src/main.cpp` | window, input, main loop |
+| `src/autotest.cpp` | test modes, see below |
+
+## Test modes
+
+All of these write a log (and some screenshots) into `<dir>`:
+
+- `iron_arsenal --autotest <dir>`: scripted self-test of building, belts, trains, assembly and a first battle.
+- `iron_arsenal --duel <dir> [su]`: 13 combat scenarios × 12 trials each, reporting win rates and how many
+  hits on armour penetrated, ricocheted or failed to penetrate (combat balance; `su` plays the Soviet side).
+- `iron_arsenal --gallery <dir>`: close-up screenshots of every vehicle, gun, soldier pose, the train and the
+  Design Bureau, plus a check of every preset design (weight, speed, errors) in `gallery.log`.
+- `iron_arsenal --playtest <dir> [su]`: a bot plays a whole game as Germany (or the Soviet Union with `su`)
+  with a sensible build order and logs economy, production and every wave. Both factions currently
+  survive 14 waves: riflemen in trenches hold waves 1–2, AT rifles waves 3–4, and AT guns arrive around
+  wave 5. With the armour model about a quarter of AT-rifle hits on a light tank ricochet, so the AT rifle
+  has 40 mm penetration and 20 damage per penetrating hit (3 AT rifle teams beat a light tank ~7/12).

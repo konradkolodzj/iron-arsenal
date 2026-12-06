@@ -1,0 +1,64 @@
+// Application state shared by input, drawing and UI.
+#pragma once
+#include "game.h"
+#include "render.h"
+
+enum Screen { SCR_MENU, SCR_GAME };
+
+// UI scale: follows the window size (1.0 at 1600x900); every pixel size in the UI goes through ui()
+extern float g_ui;
+inline float ui(float px) { return px * g_ui; }
+struct ImFont;
+extern ImFont* g_fontTitle; // the UI font at twice the size, for titles
+// placement condition for a window: ImGuiCond_Always the first time the window is placed at the current UI scale
+// (so it is laid out again after the scale changed, even if it was closed then), otherwise FirstUseEver
+int uiCond(const char* window);
+
+struct App {
+    Screen screen = SCR_MENU;
+    Game g;
+    Camera cam;
+    int speed = 1;          // 0 pause, 1,2,4
+    float realTime = 0;
+
+    // tools
+    BType tool = B_NONE;    // building to place (B_NONE = select)
+    bool bulldoze = false;
+    bool clearMode = false; // empty belts (their items go back to the HQ warehouse)
+    int buildDir = 0;
+    int selB = -1;          // selected building
+    bool rallyMode = false;
+
+    // mouse
+    float mx = 0, my = 0;
+    V2 hover{0, 0};
+    int hx = -1, hy = -1;   // hovered tile
+    bool lmbDown = false;
+    bool boxSel = false;
+    float boxX0 = 0, boxY0 = 0;
+    int lastBeltX = -1, lastBeltY = -1;
+    bool panning = false;
+    float panX = 0, panY = 0;
+
+    // windows
+    bool showLogistics = false, showLabour = false, showArmory = false, showDesign = false;
+    bool showIntel = true, showHelp = false, showStats = false;
+    int designSel = 0;
+    // 3D design preview, drawn after ImGui over the rectangle the design bureau reserves
+    bool pvOn = false;
+    float pvX = 0, pvY = 0, pvW = 0, pvH = 0, pvSpin = 0.6f, pvZoom = 1;
+    bool pvXray = true;
+    int pvSelPart = -1;
+    Design pvDesign;
+    bool restartConfirm = false;
+
+    void startGame(Faction f);
+};
+
+void drawWorld(App& a, Batch& b);
+void drawWorldOverlay(App& a);   // ImGui background-list text & bars
+void drawUI(App& a);
+void drawMenu(App& a);
+Color factionColor(Faction f, bool infantry);
+void designWindow(App& a);  // the Design Bureau (designer.cpp)
+void drawDesignPreview3D(App& a, Batch& b, const Design& d, float x, float y, float w, float h, float spin);

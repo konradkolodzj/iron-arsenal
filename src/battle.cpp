@@ -1,0 +1,729 @@
+// Real-time combat on the front line.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <random>
+
+#include "game.h"
+
+static float angDiff(float a, float b) {
+    float d = std::fmod(b - a + PI_F, 2 * PI_F);
+    if (d < 0) d += 2 * PI_F;
+    return d - PI_F;
+}
+static float rotateToward(float a, float target, float maxStep) {
+    float d = angDiff(a, target);
+    if (std::fabs(d) <= maxStep) return target;
+    return a + (d > 0 ? maxStep : -maxStep);
+}
+static bool inTrench(const Game& g, float x, float y) {
+    int i = g.at((int)x, (int)y);
+    return i >= 0 && g.buildings[i].type == B_TRENCH;
+}
+
+Unit& Game::spawnPlayerInfantry(int what) {
+    Unit u;
+    u.id = nextUnitId++;
+    u.team = 0;
+    u.kind = UK_INF;
+    bool de = faction == F_GERMANY;
+    if (what == 0) {
+        u.name = de ? "Grenadier squad" : "Rifle squad";
+        u.men = u.maxMen = 5; u.w1 = W_RIFLE; u.size = 0.8f;
+    } else if (what == 1) {
+        u.name = de ? "MG 34 team" : "DP-27 MG team";
+        u.men = u.maxMen = 3; u.w1 = W_MG; u.size = 0.7f;
+    } else {
+        u.name = de ? "PzB 39 AT team" : "PTRD AT team";
+        u.men = u.maxMen = 2; u.w1 = W_ATRIFLE; u.w2 = W_RIFLE; u.size = 0.6f;
+    }
+    u.hp = u.maxHp = u.men * 10.0f;
+    u.speed = 0.6f;
+    u.x = HQ_X + 3.6f;
+    u.y = HQ_Y + 1.5f + frand(rng, -1, 1);
+    u.hasMove = true;
+    u.mx = rallyX + frand(rng, -1.5f, 1.5f);
+    u.my = rallyY + frand(rng, -2.5f, 2.5f);
+    units.push_back(u);
+    return units.back();
+}
+
+void Game::spawnVehicle(const Design& d, float x, float y) {
+    DesignStats s = computeStats(d, tech, faction);
+    Unit u;
+    u.id = nextUnitId++;
+    u.team = 0;
+    u.name = d.name;
+    u.kind = d.kind == DK_ATGUN ? UK_ATGUN : UK_VEHICLE;
+    u.dk = d.kind;
+    u.x = x; u.y = y;
+    u.hp = u.maxHp = s.hp;
+    u.armorF = s.armorF; u.armorS = s.armorS;
+    u.arm = s.arm;
+    u.look = s.look;
+    u.speed = s.speed;
+    u.turnRate = s.turnRate;
+    u.traverse = s.traverse;
+    u.casemate = s.casemate;
+    u.hasTurret = !s.casemate;
+    u.size = s.size;
+    u.chassis = s.weight < 14 ? CH_LIGHT : (s.weight < 32 ? CH_MEDIUM : CH_HEAVY);
+    u.gunTier = d.gun;
+    u.turretType = s.shape.turret ? (s.shape.cast ? TU_MED_CAST : TU_MED_WELDED) : TU_NONE;
+    u.w1 = d.gun > 0 ? gunWeapon(d.gun) : W_MG;
+    u.w2 = (d.gun > 0 && (d.coaxMG || s.bowMG) && d.kind != DK_ATGUN) ? W_MG : W_NONE;
+    u.twinMG = d.gun > 0 && d.coaxMG && s.bowMG;
+    u.men = u.maxMen = s.crew;
+    u.reloadK = s.reloadK; u.accK = s.accK; u.scanK = s.scanK;
+    u.cover = s.cover;
+    if (u.kind == UK_VEHICLE) {
+        u.parts = s.parts;
+        u.shape = s.shape;
+        u.hasShape = true;
+        u.crewTotal = s.crew;
+        u.cargo = s.passengers;
+        refreshCrew(u);
+    }
+    if (u.kind == UK_ATGUN) {
+        if (trucksUsed < trucks) { trucksUsed++; u.towed = true; u.speed = 1.1f; }
+        else u.speed = 0.25f;
+    }
+    u.facing = 0;
+    u.turret = 0;
+    u.hasMove = true;
+    u.mx = rallyX + frand(rng, -1.5f, 2.5f);
+    u.my = rallyY + frand(rng, -3.0f, 3.0f);
+    units.push_back(u);
+}
+
+void Game::spawnEnemy(int type, int waveNum) {
+    const EnemyDef& e = ENEMIES[type];
+    Unit u;
+    u.id = nextUnitId++;
+    u.team = 1;
+    u.enemyType = type;
+    u.wave = waveNum;
+    u.name = enemyName(type, enemyFaction);
+    u.kind = e.vehicle ? UK_VEHICLE : UK_INF;
+    u.men = u.maxMen = e.men;
+    u.hp = u.maxHp = e.hp;
+    if (e.vehicle) {
+        u.arm = enemyArmor(type, enemyFaction);
+        u.look = enemyLook(type, enemyFaction);
+        u.armorF = losThickness(u.arm.hf);
+        u.armorS = losThickness(u.arm.hs);
+        u.parts = enemyParts(type, enemyFaction, u.shape);
+        u.hasShape = true;
+        for (auto& p : u.parts) if (isCrew(p.type)) u.crewTotal++;
+        u.gunTier = e.w1 >= W_GUN1 ? e.w1 - W_GUN1 + 1 : 0;
+        refreshCrew(u);
+    }
+    u.speed = e.speed;
+    u.w1 = e.w1; u.w2 = e.w2;
+    u.chassis = e.chassis;
+    u.hasTurret = e.turret;
+    u.size = e.size;
+    u.turnRate = 1.2f;
+    u.traverse = 1.4f;
+    u.dk = type == E_ARMCAR ? DK_HALFTRACK : DK_TANK;
+    u.gunTier = e.w1 >= W_GUN1 ? e.w1 - W_GUN1 + 1 : 0;
+    u.turretType = e.chassis == 0 ? TU_SMALL : (e.chassis == 1 ? TU_MED_CAST : TU_LARGE_CAST);
+    u.x = MAP_W - 0.3f - frand(rng, 0, 1.5f);
+    u.y = frand(rng, 3, MAP_H - 3);
+    u.facing = PI_F;
+    u.turret = PI_F;
+    units.push_back(u);
+}
+
+int g_armourHits[2][3] = {}; // [shooter team][pen, ricochet, no pen] - balance statistics
+int g_moduleHits[2][4] = {}; // [shooter team][crew killed, ammo detonations, fires, immobilised]
+
+// crew efficiency and mobility from who is still alive
+void Game::refreshCrew(Unit& u) {
+    if (!u.hasShape) return;
+    bool drv = false, gnr = false, ldr = false, cmd = false, cmdTurret = false, set = false, ready = false, eng = false, trans = false;
+    int alive = 0;
+    for (auto& p : u.parts) {
+        if (p.dead) continue;
+        switch (p.type) {
+            case PA_DRIVER: drv = true; break;
+            case PA_GUNNER: gnr = true; break;
+            case PA_LOADER: ldr = true; break;
+            case PA_COMMANDER: cmd = true; cmdTurret = cmdTurret || p.turret; break;
+            case PA_RADIOSET: set = true; break;
+            case PA_AMMO: if (p.turret) ready = true; break;
+            case PA_ENGINE: eng = true; break;
+            case PA_TRANSMISSION: trans = true; break;
+            default: break;
+        }
+        if (isCrew(p.type)) alive++;
+    }
+    u.crewAlive = alive;
+    u.immobile = !drv || !eng || !trans;
+    u.gunOut = !gnr;
+    u.reloadK = (!ldr && u.gunTier >= 2) ? 1.7f : 1.0f;
+    if (ready) u.reloadK *= 0.85f;
+    u.accK = (set ? 1.08f : 1.0f) * (cmd ? 1.0f : 0.9f);
+    u.scanK = !cmd ? 1.6f : ((u.shape.turret && !cmdTurret) ? 1.25f : 1.0f);
+}
+
+// a crewman is hit: someone else takes over the vital seats (driver, gunner) after a moment
+void Game::crewCasualty(Unit& t, int idx) {
+    VPart& p = t.parts[idx];
+    p.dead = true;
+    if (p.type == PA_DRIVER || p.type == PA_GUNNER) {
+        static const int prefDrv[] = {PA_RADIO, PA_LOADER, PA_COMMANDER};
+        static const int prefGnr[] = {PA_COMMANDER, PA_LOADER, PA_RADIO};
+        const int* pref = p.type == PA_DRIVER ? prefDrv : prefGnr;
+        for (int k = 0; k < 3; k++) {
+            bool done = false;
+            for (auto& q : t.parts)
+                if (!q.dead && q.type == pref[k]) {
+                    q.type = p.type;
+                    t.stunT = std::max(t.stunT, 4.0f);
+                    done = true;
+                    break;
+                }
+            if (done) break;
+        }
+    }
+    refreshCrew(t);
+}
+
+void Game::killUnit(Unit& t, const std::string& why) {
+    if (!t.alive) return;
+    t.hp = 0;
+    t.alive = false;
+    if (t.kind != UK_INF) wrecks.push_back({t.look, t.x, t.y, t.facing, t.turret, 0});
+    if (t.kind == UK_VEHICLE) {
+        bool ammo = why.find("mmo") != std::string::npos;
+        booms.push_back({t.x, t.y, ammo ? 1.3f : 0.9f, ammo ? 2.6f : 1.6f});
+        ftexts.push_back({t.x, t.y, 2.0f, why, Color(1, 0.4f, 0.2f)});
+        int ti = (int)t.y * MAP_W + (int)t.x;
+        if (ti >= 0 && ti < (int)decor.size()) decor[ti] = 3; // wreck scorch
+    } else {
+        ftexts.push_back({t.x, t.y, 1.6f, t.kind == UK_ATGUN ? "Gun knocked out" : "Squad lost", Color(1, 0.5f, 0.4f)});
+    }
+    if (t.team == 0 && t.towed) trucksUsed = std::max(0, trucksUsed - 1);
+    if (t.team == 0) notify(t.name + (t.cargo > 0 ? " lost with its passengers." : " lost."), Color(1, 0.55f, 0.45f));
+}
+
+static float boxDist(const VPart& b, float x, float y, float z) {
+    float dx = std::max({b.x0 - x, 0.0f, x - b.x1});
+    float dy = std::max({b.y0 - y, 0.0f, y - b.y1});
+    float dz = std::max({b.z0 - z, 0.0f, z - b.z1});
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// which parts a shell (and its spall / burst) passes through; entry point and direction in the hull frame
+static void shellPath(const Unit& t, float ex, float ey, float ez, float dx, float dy, float dz, float len, float radius,
+                      float burstAt, float burstR, std::vector<int>& hits) {
+    float rel = t.turret - t.facing;
+    float c = std::cos(-rel), s = std::sin(-rel);
+    for (int i = 0; i < (int)t.parts.size(); i++) {
+        const VPart& p = t.parts[i];
+        if (p.dead) continue;
+        auto local = [&](float x, float y, float z, float& qx, float& qy, float& qz) {
+            if (!p.turret) { qx = x; qy = y; qz = z; return; }
+            float rx = x - t.shape.tx, ry = y;
+            qx = rx * c - ry * s; qy = rx * s + ry * c; qz = z;
+        };
+        bool hit = false;
+        for (float k = 0; k <= len && !hit; k += 0.07f) {
+            float qx, qy, qz;
+            local(ex + dx * k, ey + dy * k, ez + dz * k, qx, qy, qz);
+            if (boxDist(p, qx, qy, qz) <= radius) hit = true;
+        }
+        if (!hit && burstR > 0) {
+            float qx, qy, qz;
+            local(ex + dx * burstAt, ey + dy * burstAt, ez + dz * burstAt, qx, qy, qz);
+            if (boxDist(p, qx, qy, qz) <= burstR) hit = true;
+        }
+        if (hit) hits.push_back(i);
+    }
+}
+
+void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
+    const Weapon& W = WEAPONS[w];
+    float scale = (src.kind == UK_INF && src.maxMen > 0) ? (float)src.men / src.maxMen : 1.0f;
+    float dmg = 0;
+    if (t.kind == UK_INF || t.kind == UK_ATGUN) {
+        dmg = W.dmgSoft * scale * frand(rng, 0.7f, 1.3f);
+        if (t.kind == UK_ATGUN) {
+            float toSrc = std::atan2(src.y - t.y, src.x - t.x);
+            float rel = std::fabs(angDiff(t.facing, toSrc));
+            if (rel < 0.9f && t.arm.hf.t > 0) { // the gun shield protects whoever kneels behind it
+                ImpactResult r = resolveImpact(W, t.arm.hf, rel * 180 / PI_F, std::hypot(src.x - t.x, src.y - t.y), frand(rng, 0, 1), 1.0f);
+                if (!r.pen) dmg *= 1.0f - 0.75f * t.cover;
+            }
+            if (w >= W_GUN1) dmg = std::max(dmg, W.dmgHard * 0.25f);
+        }
+        int menBefore = t.men;
+        t.hp -= dmg;
+        if (t.maxMen > 0) t.men = std::max(0, (int)std::ceil(t.hp / (t.maxHp / t.maxMen) - 0.001f));
+        if (t.men < menBefore && t.hp > 0)
+            ftexts.push_back({t.x, t.y, 1.2f, "-" + std::to_string(menBefore - t.men), Color(1, 0.6f, 0.5f)});
+        t.flash = 0.15f;
+        if (t.hp <= 0) killUnit(t, "");
+        return;
+    }
+    t.flash = 0.15f;
+    float toSrc = std::atan2(src.y - t.y, src.x - t.x);
+    float dist = std::hypot(src.x - t.x, src.y - t.y);
+    // small arms into an open fighting compartment
+    if (t.arm.openTop && w <= W_MG) {
+        if (frand(rng, 0, 1) < 0.35f && t.hasShape) {
+            std::vector<int> exposed;
+            for (int i = 0; i < (int)t.parts.size(); i++)
+                if (!t.parts[i].dead && isPerson(t.parts[i].type) && t.parts[i].z1 > t.shape.zR - 0.3f) exposed.push_back(i);
+            if (!exposed.empty() && frand(rng, 0, 1) < (w == W_MG ? 0.35f : 0.25f) * scale) {
+                int i = exposed[(size_t)(frand(rng, 0, 0.999f) * exposed.size())];
+                bool pax = t.parts[i].type == PA_PASSENGER;
+                if (pax) { t.parts[i].dead = true; t.cargo = std::max(0, t.cargo - 1); }
+                else crewCasualty(t, i);
+                g_moduleHits[src.team & 1][0]++;
+                ftexts.push_back({t.x, t.y, 1.2f, pax ? "Passenger hit" : std::string(PARTS[t.parts[i].type].name) + " hit", Color(1, 0.6f, 0.5f)});
+                int need = t.crewTotal >= 3 ? 2 : 1;
+                if (t.crewAlive < need) killUnit(t, "Crew knocked out!");
+            }
+        }
+        return;
+    }
+    // War Thunder-style armour: the face the shell strikes (weighted by the area that face presents), then
+    // upper hull, lower hull or turret by their projected areas, then the compound angle of that plate
+    float relH = angDiff(t.facing, toSrc); // > 0: the shooter is on the vehicle's left
+    float aH = std::fabs(relH);
+    float len = std::max(0.5f, t.look.len), wid = std::max(0.3f, t.look.wid);
+    float aF = wid * std::fabs(std::cos(aH)), aS = len * std::fabs(std::sin(aH));
+    int face = frand(rng, 0, aF + aS) < aS ? 1 : (aH < PI_F * 0.5f ? 0 : 2);
+    const float* A = face == 0 ? t.arm.aF : (face == 1 ? t.arm.aS : t.arm.aR);
+    float tot = A[0] + A[1] + (t.arm.turret ? A[2] : 0.0f);
+    float pick = frand(rng, 0, tot);
+    int part = pick < A[0] ? 0 : (pick < A[0] + A[1] ? 1 : 2);
+    if (part == 2 && !t.arm.turret) part = 0;
+    float horiz;
+    Plate p;
+    float relT = relH;
+    if (part == 2) { // the turret faces its own way
+        relT = angDiff(t.turret, toSrc);
+        float aT = std::fabs(relT);
+        float tf = std::fabs(std::cos(aT)), ts = std::fabs(std::sin(aT)) * 1.15f;
+        face = frand(rng, 0, tf + ts) < ts ? 1 : (aT < PI_F * 0.5f ? 0 : 2);
+        horiz = face == 0 ? aT : (face == 1 ? std::fabs(PI_F * 0.5f - aT) : PI_F - aT);
+        p = face == 0 ? t.arm.tf : (face == 1 ? t.arm.ts : t.arm.tr);
+    } else {
+        horiz = face == 0 ? aH : (face == 1 ? std::fabs(PI_F * 0.5f - aH) : PI_F - aH);
+        if (part == 0) p = face == 0 ? t.arm.hf : (face == 1 ? t.arm.hs : t.arm.hr);
+        else {
+            p = face == 0 ? t.arm.hfl : (face == 1 ? t.arm.hsl : t.arm.hrl);
+            if (face == 1 && t.look.kind == LK_TANK) p.t += 10; // road wheels and track links soak up some of it
+        }
+    }
+    if (p.t <= 0) p = face == 0 ? t.arm.hf : t.arm.hs; // data without lower plates
+    ImpactResult r = resolveImpact(W, p, horiz * 180 / PI_F, dist, frand(rng, 0, 1), frand(rng, 0.93f, 1.07f));
+    bool loud = w >= W_ATRIFLE;
+    g_armourHits[src.team & 1][r.pen ? 0 : (r.ricochet ? 1 : 2)]++;
+    char buf[96];
+    if (!r.pen) {
+        if (r.ricochet) {
+            if (loud) {
+                snprintf(buf, sizeof buf, "Ricochet! (%d deg)", (int)r.angle);
+                ftexts.push_back({t.x, t.y, 1.1f, buf, Color(0.6f, 0.8f, 1.0f)});
+                float a = toSrc + PI_F + frand(rng, -1.0f, 1.0f);
+                Tracer tr{t.x, t.y, t.x + std::cos(a) * 2.5f, t.y + std::sin(a) * 2.5f, 0.22f, 0.6f};
+                tr.z0 = 0.35f; tr.z1 = 1.3f;
+                tracers.push_back(tr);
+            }
+        } else {
+            if (W.caliber >= 70) t.hp -= W.dmgHard * 0.05f; // concussion / spalling from a heavy shell
+            if (loud) {
+                snprintf(buf, sizeof buf, "No pen %d<%dmm", (int)r.penNow, (int)r.effective);
+                ftexts.push_back({t.x, t.y, 1.1f, buf, Color(0.75f, 0.75f, 0.75f)});
+            }
+        }
+        if (t.hp <= 0) killUnit(t, "Destroyed!");
+        return;
+    }
+    // ---- penetration: structural damage plus whatever the shell meets inside
+    dmg = W.dmgHard * SHELLS[W.shell].afterPen * frand(rng, 0.8f, 1.2f) * 0.8f;
+    t.hp -= dmg;
+    std::string what;
+    bool detonated = false;
+    if (t.hasShape) {
+        const HullShape& S = t.shape;
+        float zLo = part == 0 ? S.zF : (part == 1 ? S.zB : S.zR), zHi = part == 0 ? S.zR : (part == 1 ? S.zF : S.tz1);
+        float z = frand(rng, zLo, std::max(zLo + 0.01f, zHi));
+        float ex, ey;
+        if (part == 2) {
+            float h = z - S.zR;
+            float fx = S.tx1 - S.tx - h * S.tanTF, rx = S.tx0 - S.tx + h * S.tanTR, hw = std::max(0.1f, S.tw - h * S.tanTS);
+            float lx, ly;
+            if (face == 0) { lx = fx; ly = frand(rng, -0.8f, 0.8f) * hw; }
+            else if (face == 2) { lx = rx; ly = frand(rng, -0.8f, 0.8f) * hw; }
+            else { lx = frand(rng, rx, fx); ly = (relT > 0 ? 1 : -1) * hw; }
+            float rel = t.turret - t.facing, c = std::cos(rel), s = std::sin(rel);
+            ex = S.tx + lx * c - ly * s;
+            ey = lx * s + ly * c;
+        } else {
+            float hw = S.halfWAt(z);
+            if (face == 0) { ex = S.frontAt(z); ey = frand(rng, -0.85f, 0.85f) * hw; }
+            else if (face == 2) { ex = S.rearAt(z); ey = frand(rng, -0.85f, 0.85f) * hw; }
+            else { ex = frand(rng, S.rearAt(z), S.frontAt(z)); ey = (relH > 0 ? 1 : -1) * hw; }
+        }
+        // shell direction in the hull frame
+        float wx = t.x - src.x, wy = t.y - src.y, wl = std::max(0.01f, std::hypot(wx, wy));
+        wx /= wl; wy /= wl;
+        float cf = std::cos(-t.facing), sf = std::sin(-t.facing);
+        float dx = wx * cf - wy * sf, dy = wx * sf + wy * cf, dz = -0.05f;
+        float run, rad, burstAt = 0, burstR = 0, kill, det, fire;
+        switch (W.shell) {
+            case SH_APHE: run = 0.9f; rad = 0.25f; burstAt = 0.9f; burstR = 1.1f; kill = 0.9f; det = 0.55f; fire = 0.5f; break;
+            case SH_APCBC: run = 3.5f; rad = 0.3f; burstAt = 1.0f; burstR = 0.6f; kill = 0.8f; det = 0.45f; fire = 0.45f; break;
+            case SH_HEAT: run = 2.2f; rad = 0.14f; kill = 0.7f; det = 0.5f; fire = 0.5f; break;
+            case SH_AP: run = 2.5f; rad = 0.07f; kill = 0.55f; det = 0.15f; fire = 0.25f; break;
+            default: run = 1.5f; rad = 0.04f; kill = 0.4f; det = 0.05f; fire = 0.1f; break;
+        }
+        std::vector<int> hits;
+        shellPath(t, ex, ey, z, dx, dy, dz, run, rad, burstAt, burstR, hits);
+        std::vector<std::string> said;
+        auto say = [&](const std::string& s) {
+            for (auto& x : said) if (x == s) return;
+            said.push_back(s);
+        };
+        for (int i : hits) {
+            VPart& q = t.parts[i];
+            if (q.dead) continue;
+            switch (q.type) {
+                case PA_AMMO:
+                    if (frand(rng, 0, 1) < det) detonated = true;
+                    else { q.dead = true; say("Ammo rack hit"); }
+                    break;
+                case PA_FUEL:
+                    q.dead = true;
+                    if (frand(rng, 0, 1) < fire) { t.burnT = std::max(t.burnT, 12.0f); say("Fire!"); g_moduleHits[src.team & 1][2]++; }
+                    else say("Fuel tank hit");
+                    break;
+                case PA_ENGINE:
+                    q.dead = true;
+                    say("Engine destroyed");
+                    g_moduleHits[src.team & 1][3]++;
+                    if (frand(rng, 0, 1) < 0.25f) { t.burnT = std::max(t.burnT, 10.0f); say("Fire!"); g_moduleHits[src.team & 1][2]++; }
+                    break;
+                case PA_TRANSMISSION:
+                    q.dead = true;
+                    say("Transmission hit");
+                    g_moduleHits[src.team & 1][3]++;
+                    break;
+                case PA_RADIOSET:
+                    q.dead = true;
+                    say("Radio destroyed");
+                    break;
+                case PA_PASSENGER:
+                    if (frand(rng, 0, 1) < kill) { q.dead = true; t.cargo = std::max(0, t.cargo - 1); say("Passengers hit"); }
+                    break;
+                default: // crew
+                    if (frand(rng, 0, 1) < kill) {
+                        say(std::string(PARTS[q.type].name) + " knocked out");
+                        crewCasualty(t, i);
+                        g_moduleHits[src.team & 1][0]++;
+                    }
+                    break;
+            }
+        }
+        refreshCrew(t);
+        for (size_t k = 0; k < said.size() && k < 2; k++) what += (k ? ", " : "") + said[k];
+    }
+    if (detonated) {
+        g_moduleHits[src.team & 1][1]++;
+        killUnit(t, "Ammo rack detonated!");
+        return;
+    }
+    if (loud) {
+        snprintf(buf, sizeof buf, "%s %d>%dmm", r.overmatch > 0.5f ? "Overmatch!" : "Penetrated!", (int)r.penNow, (int)r.effective);
+        ftexts.push_back({t.x, t.y, 1.3f, buf, Color(1, 0.8f, 0.3f)});
+        if (!what.empty()) ftexts.push_back({t.x, t.y - 0.35f, 1.5f, what, Color(1, 0.65f, 0.35f)});
+    }
+    int need = t.crewTotal >= 3 ? 2 : 1;
+    if (t.hasShape && t.crewTotal > 0 && t.crewAlive < need) killUnit(t, "Crew knocked out!");
+    else if (t.hp <= 0) killUnit(t, "Destroyed!");
+}
+
+void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
+    const Weapon& W = WEAPONS[w];
+    float tx, ty;
+    if (tgt) { tx = tgt->x; ty = tgt->y; }
+    else {
+        Building& b = buildings[bIdx];
+        tx = b.x + b.w * 0.5f; ty = b.y + b.h * 0.5f;
+    }
+    float dist = std::hypot(tx - u.x, ty - u.y);
+    float chance;
+    if (tgt) {
+        chance = W.acc * tgt->size * (1.0f - 0.45f * dist / W.range);
+        if (u.moving) chance *= 0.55f;
+        if (tgt->moving) chance *= 0.85f;
+        if (tgt->kind != UK_VEHICLE && inTrench(*this, tgt->x, tgt->y)) chance *= 0.4f;
+        if (u.kind == UK_VEHICLE) chance *= u.accK;
+    } else chance = 0.9f;
+    bool hit = frand(rng, 0, 1) < chance;
+    float ex = tx, ey = ty;
+    if (!hit) { ex += frand(rng, -1.2f, 1.2f); ey += frand(rng, -1.2f, 1.2f); }
+    bool big = w >= W_GUN1;
+    float mz = u.kind == UK_INF ? 0.25f : (u.kind == UK_ATGUN ? 0.3f : 0.5f);
+    float ml = u.kind == UK_INF ? 0.3f : (u.kind == UK_ATGUN ? 0.7f : 0.55f + 0.12f * u.gunTier);
+    float mx = u.x + std::cos(u.turret) * ml, my = u.y + std::sin(u.turret) * ml;
+    Tracer tr{mx, my, ex, ey, big ? 0.18f : 0.08f, big ? 1.0f : (w == W_ATRIFLE ? 0.5f : 0.0f)};
+    tr.z0 = mz; tr.z1 = hit && tgt ? (tgt->kind == UK_VEHICLE ? 0.35f : 0.15f) : 0.05f;
+    tracers.push_back(tr);
+    if (big) {
+        booms.push_back({ex, ey, 0.45f, 0.4f + 0.15f * (w - W_GUN1)});
+        // muzzle blast and dust
+        emitPuff(mx, my, mz, 0.22f + 0.04f * (w - W_GUN1), 1.4f, Color(0.78f, 0.76f, 0.72f, 0.55f), 0.25f, 0.35f);
+        if (u.kind == UK_ATGUN) emitPuff(u.x, u.y, 0.05f, 0.35f, 1.8f, Color(0.62f, 0.56f, 0.44f, 0.45f), 0.15f, 0.6f);
+        if (!hit) emitPuff(ex, ey, 0.05f, 0.3f, 2.0f, Color(0.42f, 0.36f, 0.28f, 0.6f), 0.5f, 0.3f); // shell burst dirt
+    }
+    if (!hit) return;
+    if (tgt) damageUnit(*tgt, u, w);
+    else {
+        Building& b = buildings[bIdx];
+        float scale = (u.kind == UK_INF && u.maxMen > 0) ? (float)u.men / u.maxMen : 1.0f;
+        float dmg = (big ? W.dmgHard : W.dmgSoft * 0.6f) * scale;
+        b.hp -= dmg;
+        if (b.hp <= 0 && b.alive) {
+            booms.push_back({tx, ty, 1.2f, 2.2f});
+            if (b.type == B_HQ) {
+                gameOver = true;
+                notify("The headquarters has fallen.", Color(1, 0.2f, 0.2f));
+            } else notify(std::string(BDEFS[b.type].name) + " destroyed by enemy fire!", Color(1, 0.4f, 0.3f));
+            demolish(bIdx, false);
+        }
+    }
+}
+
+void Game::updateBattle(float dt) {
+    const float hqx = HQ_X + 1.5f, hqy = HQ_Y + 1.5f;
+    struct Dismount { float x, y; int men; };
+    std::vector<Dismount> dismounts;
+    for (auto& u : units) {
+        if (!u.alive) continue;
+        u.flash = std::max(0.0f, u.flash - dt);
+        u.stunT = std::max(0.0f, u.stunT - dt);
+        if (u.burnT > 0) {
+            u.burnT -= dt;
+            u.hp -= 7 * dt;
+            if (std::uniform_real_distribution<float>(0, 1)(vrng) < 6 * dt)
+                emitPuff(u.x, u.y, 0.5f, 0.3f, 2.6f, Color(0.16f, 0.15f, 0.14f, 0.7f), 0.7f, 0.15f);
+            if (u.hp <= 0) { killUnit(u, "Burned out!"); continue; }
+        }
+        // mechanised infantry gets out once the vehicle reaches its position
+        if (u.team == 0 && u.cargo > 0 && !u.hasMove && u.kind == UK_VEHICLE) {
+            dismounts.push_back({u.x - std::cos(u.facing) * 0.9f, u.y - std::sin(u.facing) * 0.9f, u.cargo});
+            u.cargo = 0;
+            u.parts.erase(std::remove_if(u.parts.begin(), u.parts.end(), [](const VPart& p) { return p.type == PA_PASSENGER; }), u.parts.end());
+            int n = 0;
+            for (int i = 0; i < u.look.nSeats; i++)
+                if (u.look.seatType[i] != PA_PASSENGER) {
+                    for (int k = 0; k < 3; k++) u.look.seat[n][k] = u.look.seat[i][k];
+                    u.look.seatType[n++] = u.look.seatType[i];
+                }
+            u.look.nSeats = n;
+        }
+        u.rl1 -= dt;
+        u.rl2 -= dt;
+        u.bob += dt;
+        float maxRange = std::max(WEAPONS[u.w1].range, WEAPONS[u.w2].range);
+
+        // ---- target acquisition
+        u.scanT -= dt;
+        if (u.scanT <= 0) {
+            u.scanT = frand(rng, 0.35f, 0.6f) * (u.kind == UK_VEHICLE ? u.scanK : 1.0f);
+            const Weapon& W1 = WEAPONS[u.w1];
+            float maxPen = std::max(W1.pen, WEAPONS[u.w2].pen);
+            int best = -1;
+            float bestScore = 1e9f;
+            for (auto& o : units) {
+                if (!o.alive || o.team == u.team) continue;
+                float d = std::hypot(o.x - u.x, o.y - u.y);
+                if (d > maxRange + 1.5f) continue;
+                // AT guns and dug-in infantry are hard to spot until they open fire
+                bool concealed = !o.moving && time - o.lastFired > 4.0f &&
+                                 (o.kind == UK_ATGUN || (o.kind == UK_INF && inTrench(*this, o.x, o.y)));
+                if (concealed && d > maxRange * 0.55f) continue;
+                float score = d;
+                bool veh = o.kind == UK_VEHICLE;
+                if (veh && maxPen < o.armorS * 0.7f && !o.arm.openTop) continue; // can't hurt it at all
+                if (W1.pen >= 20 && veh) score -= 5;           // AT weapons hunt armour
+                if (W1.pen < 20 && !veh) score -= 5;           // small arms hunt infantry
+                if (score < bestScore) { bestScore = score; best = o.id; }
+            }
+            u.target = best;
+            u.targetB = -1;
+            if (best < 0 && u.team == 1) {
+                // enemies shoot up the factory when nothing else is in reach
+                float bd = 1e9f;
+                for (int i = 0; i < (int)buildings.size(); i++) {
+                    const Building& b = buildings[i];
+                    if (!b.alive || b.type == B_TRENCH) continue;
+                    float cx = std::clamp(u.x, (float)b.x, (float)(b.x + b.w));
+                    float cy = std::clamp(u.y, (float)b.y, (float)(b.y + b.h));
+                    float d = std::hypot(cx - u.x, cy - u.y);
+                    if (b.type == B_BELT || b.type == B_INSERTER) d += 2.0f; // prefer real buildings
+                    if (d < WEAPONS[u.w1].range && d < bd) { bd = d; u.targetB = i; }
+                }
+            }
+        }
+        Unit* tgt = unitById(u.target);
+        if (!tgt) u.target = -1;
+        if (u.targetB >= 0 && !buildings[u.targetB].alive) u.targetB = -1;
+        float tx = 0, ty = 0;
+        bool haveT = false;
+        if (tgt) { tx = tgt->x; ty = tgt->y; haveT = true; }
+        else if (u.targetB >= 0) {
+            const Building& b = buildings[u.targetB];
+            tx = b.x + b.w * 0.5f; ty = b.y + b.h * 0.5f; haveT = true;
+        }
+        float tdist = haveT ? std::hypot(tx - u.x, ty - u.y) : 1e9f;
+        if (u.targetB >= 0 && !tgt) tdist = std::max(0.0f, tdist - 1.5f);
+
+        // ---- movement
+        float gx = 0, gy = 0;
+        bool wantMove = false;
+        if (u.team == 0) {
+            if (u.hasMove) { gx = u.mx; gy = u.my; wantMove = true; u.hasPost = false; }
+            else {
+                if (!u.hasPost) { u.hasPost = true; u.postX = u.x; u.postY = u.y; }
+                // step out (up to 4 tiles from the post) to reach a visible target just out of range,
+                // otherwise drift back to the post. AT guns stay put.
+                const float leash = 4.0f;
+                float r1 = WEAPONS[u.w1].range;
+                bool dugIn = inTrench(*this, u.postX, u.postY); // never leave a trench on its own
+                if (u.kind != UK_ATGUN && !dugIn && tgt && tdist > r1 * 0.95f &&
+                    std::hypot(tgt->x - u.postX, tgt->y - u.postY) < r1 + leash) {
+                    float dx = tgt->x - u.x, dy = tgt->y - u.y, d = std::max(0.01f, std::hypot(dx, dy));
+                    gx = u.x + dx / d; gy = u.y + dy / d;
+                    if (std::hypot(gx - u.postX, gy - u.postY) <= leash) wantMove = true;
+                } else if (!haveT && std::hypot(u.x - u.postX, u.y - u.postY) > 0.3f) {
+                    gx = u.postX; gy = u.postY; wantMove = true;
+                }
+            }
+        } else {
+            bool inRange = haveT && tdist <= WEAPONS[u.w1].range * 0.95f;
+            if (!inRange) {
+                gx = hqx; gy = hqy;
+                // close in on the nearest defender in sight, otherwise head for the HQ
+                float best = 13.0f;
+                for (auto& o : units) {
+                    if (!o.alive || o.team == u.team) continue;
+                    bool concealed = !o.moving && time - o.lastFired > 4.0f &&
+                                     (o.kind == UK_ATGUN || (o.kind == UK_INF && inTrench(*this, o.x, o.y)));
+                    float d = std::hypot(o.x - u.x, o.y - u.y);
+                    if (concealed) d *= 1.8f;
+                    if (o.kind == UK_VEHICLE && !o.arm.openTop && WEAPONS[u.w1].pen < o.armorS * 0.7f && WEAPONS[u.w2].pen < o.armorS * 0.7f) continue;
+                    if (d < best) { best = d; gx = o.x; gy = o.y; }
+                }
+                wantMove = true;
+            }
+        }
+        u.moving = false;
+        if (u.kind == UK_VEHICLE && (u.immobile || u.stunT > 0)) wantMove = false;
+        if (wantMove) {
+            float dx = gx - u.x, dy = gy - u.y;
+            float d = std::hypot(dx, dy);
+            if (d < 0.12f) {
+                if (u.hasMove) { u.hasMove = false; u.hasPost = true; u.postX = gx; u.postY = gy; }
+            } else {
+                float a = std::atan2(dy, dx);
+                float step = u.speed * dt;
+                if (u.kind == UK_VEHICLE) {
+                    u.facing = rotateToward(u.facing, a, u.turnRate * dt);
+                    float off = std::fabs(angDiff(u.facing, a));
+                    if (off < 0.8f) {
+                        float k = std::cos(off);
+                        u.x += std::cos(u.facing) * step * k;
+                        u.y += std::sin(u.facing) * step * k;
+                        u.trackPhase += step * k;
+                        u.moving = true;
+                    } else u.trackPhase += u.turnRate * dt * 0.2f; // pivoting turns the tracks too
+                } else {
+                    float s = std::min(step, d);
+                    u.x += dx / d * s;
+                    u.y += dy / d * s;
+                    u.facing = a;
+                    u.trackPhase += s;
+                    u.moving = true;
+                }
+            }
+        }
+        u.x = std::clamp(u.x, 0.5f, MAP_W - 0.2f);
+        u.y = std::clamp(u.y, 0.3f, MAP_H - 0.3f);
+
+        // ---- aiming & firing
+        if (!haveT) {
+            if (u.hasTurret && !u.moving) u.turret = rotateToward(u.turret, u.facing, u.traverse * dt);
+            if (u.hasTurret && u.moving) u.turret = rotateToward(u.turret, u.facing, u.traverse * dt);
+            if (!u.hasTurret) u.turret = u.facing;
+            continue;
+        }
+        float a = std::atan2(ty - u.y, tx - u.x);
+        bool aligned;
+        if (u.kind == UK_INF) {
+            if (!u.moving) u.facing = a;
+            u.turret = a;
+            aligned = true;
+        } else if (u.casemate) {
+            if (!u.moving) u.facing = rotateToward(u.facing, a, u.turnRate * dt);
+            u.turret = u.facing;
+            aligned = !u.moving && std::fabs(angDiff(u.facing, a)) < (u.kind == UK_ATGUN ? 0.3f : 0.15f);
+            if (u.kind == UK_ATGUN && u.moving) aligned = false; // must unlimber
+        } else {
+            u.turret = rotateToward(u.turret, a, u.traverse * dt);
+            aligned = std::fabs(angDiff(u.turret, a)) < 0.1f;
+        }
+        auto tryFire = [&](WeaponId w, float& rl) {
+            if (w == W_NONE || rl > 0) return;
+            const Weapon& W = WEAPONS[w];
+            if (tdist > W.range) return;
+            if (tgt && tgt->kind == UK_VEHICLE && W.pen < tgt->armorS * 0.7f && !tgt->arm.openTop) return; // pointless
+            if (!tgt && w == W_MG && u.kind == UK_VEHICLE) return; // don't waste MG on buildings
+            fire(u, w, tgt, u.targetB);
+            u.lastFired = time;
+            float k = 1;
+            if (u.kind != UK_INF) k = &rl == &u.rl1 ? u.reloadK : (u.twinMG ? 0.6f : 1.0f);
+            rl = W.reload * frand(rng, 0.9f, 1.15f) * k;
+        };
+        if (u.kind == UK_VEHICLE && u.stunT > 0) continue;
+        if (aligned && !(u.kind == UK_VEHICLE && u.gunOut)) tryFire(u.w1, u.rl1);
+        bool secAligned = u.kind == UK_INF || std::fabs(angDiff(u.turret, a)) < 0.3f || u.dk == DK_HALFTRACK;
+        if (secAligned) tryFire(u.w2, u.rl2);
+        if (gameOver) return;
+    }
+
+    for (auto& d : dismounts) {
+        Unit& s = spawnPlayerInfantry(0);
+        s.name = faction == F_GERMANY ? "Panzergrenadiers" : "Motor rifle squad";
+        s.men = s.maxMen = d.men;
+        s.hp = s.maxHp = d.men * 10.0f;
+        s.x = d.x; s.y = d.y;
+        s.hasMove = false;
+        notify(s.name + " dismounted.", Color(0.7f, 0.9f, 0.7f));
+    }
+    // ---- light separation so units don't stack
+    for (size_t i = 0; i < units.size(); i++) {
+        Unit& a = units[i];
+        if (!a.alive) continue;
+        for (size_t j = i + 1; j < units.size(); j++) {
+            Unit& b = units[j];
+            if (!b.alive) continue;
+            float dx = b.x - a.x, dy = b.y - a.y;
+            float d2 = dx * dx + dy * dy;
+            float r = 0.7f;
+            if (d2 < r * r && d2 > 1e-6f) {
+                float d = std::sqrt(d2);
+                float push = (r - d) * 0.5f * std::min(1.0f, dt * 6);
+                a.x -= dx / d * push; a.y -= dy / d * push;
+                b.x += dx / d * push; b.y += dy / d * push;
+            }
+        }
+    }
+    units.erase(std::remove_if(units.begin(), units.end(), [](const Unit& u) { return !u.alive; }), units.end());
+}
