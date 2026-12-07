@@ -1,6 +1,6 @@
 # Iron Arsenal
 
-An isometric WW2 factory-defence game in C++17 / OpenGL.
+A 3D WW2 factory-defence game in C++17 / OpenGL.
 Factory-builder production (belts, inserters, trains) + HOI4-style economy (money, workers,
 production efficiency) + tactical battles against enemy waves, with AT guns, half-tracks and
 tanks that **you design**.
@@ -8,15 +8,23 @@ tanks that **you design**.
 Play as **Germany** or the **Soviet Union**. Intel tells you what the next wave brings and
 when it attacks. Survive 12 waves to break the offensive (endless after that).
 
-**Graphics.** Everything is drawn as lit, textured 3D meshes over an 80×52 isometric map. A depth
-buffer handles the sorting, and all textures are generated at startup, so the game has no asset
-files.
+**Graphics.** Everything is drawn as lit, textured 3D meshes over a 112×52 map, seen through a free
+perspective camera you can rotate, tilt and zoom. A depth buffer handles the sorting, and all textures
+are generated at startup, so the game has no asset files.
+- The battlefield (everything east of the factory, 63 tiles deep) has a winding dirt road with wheel
+  ruts and a telegraph line, two shelled villages of ruined houses, a belt of barbed wire, anti-tank
+  hedgehogs, hedgerows, rocks and shell-shattered trees.
+- Around the map lies open countryside out to the horizon: a patchwork of meadows, wheat with haystacks,
+  ploughed fields and woods, with farms, hedges and a sky that fades into haze.
 - Vehicles are modelled from their real layouts: sloped or boxy hulls, tracks that scroll as they
   drive, road wheels by suspension type (leaf bogies, Christie, torsion bar, interleaved), turrets
   shaped like the real ones (Panzer III/IV, Tiger, T-26, T-34 "hex nut", T-34-85/KV), skirts,
   muzzle brakes and camouflage.
 - Soldiers have legs, arms, heads, faction helmets and uniforms, and walk, aim, kneel or go prone
   (MG and AT-rifle gunners).
+- A squad is not drawn as one blob: every man has his own place in a loose wedge about a tile apart and
+  walks there on his own. In a trench they spread along it. Shots come from individual men, and a man
+  who is hit falls where he stood and stays on the field for a while.
 - The steam train has turning wheels and moving rods. It slows into the station and then pulls
   away, with smoke and steam.
 - There are smoke, muzzle flashes, burning wrecks, craters, trees and soft shadows.
@@ -49,7 +57,10 @@ by default, which also works under XWayland. Add `-DGLFW_BUILD_WAYLAND=ON` for n
 | Input | Action |
 |---|---|
 | WASD / arrows / middle-drag | pan |
-| Mouse wheel | zoom |
+| Mouse wheel | zoom (towards the cursor) |
+| Q / E, or Shift + middle-drag | rotate the camera |
+| PageUp / PageDown, or Shift + middle-drag up/down | tilt the camera |
+| Home | reset the view |
 | Left click / drag | select building or unit / box-select units |
 | Right click | move selected units (cancels the build tool) |
 | R | rotate placement (or the selected belt) |
@@ -96,7 +107,10 @@ All parts ─► Assembly hall (selected design) ─► vehicle drives to the ra
   A *standing order* resupplies only the cargo whose platforms are down to a third full. Cargo the
   platforms can't take is sent back and refunded.
 - **Armory**: recruit squads with the weapons in stock, buy trucks (they tow AT guns), sell surplus
-  (at a loss, so it isn't a money machine).
+  (at a loss, so it isn't a money machine). New squads each take their own place around the rally point.
+- **Split and merge squads**: select one rifle squad and press *Split squad* in the inspector, and half the
+  men form a second squad that moves out to the flank. Select several rifle squads and press *Merge squads*
+  to join them (at most 10 men in a squad).
 
 **Economy.** State funding is 220/min plus 20 for every wave survived. Each repelled wave pays a bonus
 (250 + 100 × wave). Upkeep per minute: workers 2, soldiers 1 per man, trucks 2, AT guns 5, vehicles 8.
@@ -162,10 +176,10 @@ bigger when the window is bigger (maximised on a 1440p screen it is 160%), down 
 | `src/designer.cpp` | the Design Bureau editor (views, handles, drag and drop) |
 | `src/game.*` | factory simulation, trains, economy, waves |
 | `src/battle.cpp` | units, targeting, ballistics, shell paths through crew and modules |
-| `src/render.*` | batched OpenGL 1.1 renderer (depth buffer, per-texture batches), isometric camera, mesh helpers |
+| `src/render.*` | batched OpenGL 1.1 renderer (depth buffer, per-texture batches), perspective camera, mesh helpers |
 | `src/tex.cpp` | procedural textures (grass, brick, camouflage, tracks, smoke...) |
 | `src/models.*` | 3D models: tanks, half-tracks, armoured cars, AT guns, trucks, soldiers, the train |
-| `src/draw.cpp` | world drawing: ground, buildings, units, effects, 3D design preview |
+| `src/draw.cpp` | world drawing: sky, ground, countryside, battlefield props, buildings, units, effects, 3D design preview |
 | `src/ui.cpp` | Dear ImGui interface |
 | `src/main.cpp` | window, input, main loop |
 | `src/autotest.cpp` | test modes, see below |
@@ -174,13 +188,14 @@ bigger when the window is bigger (maximised on a 1440p screen it is 160%), down 
 
 All of these write a log (and some screenshots) into `<dir>`:
 
-- `iron_arsenal --autotest <dir>`: scripted self-test of building, belts, trains, assembly and a first battle.
+- `iron_arsenal --autotest <dir>`: scripted self-test of building, belts, trains, assembly, a first battle,
+  splitting and merging a squad, and screenshots from several camera angles.
 - `iron_arsenal --duel <dir> [su]`: 13 combat scenarios × 12 trials each, reporting win rates and how many
   hits on armour penetrated, ricocheted or failed to penetrate (combat balance; `su` plays the Soviet side).
 - `iron_arsenal --gallery <dir>`: close-up screenshots of every vehicle, gun, soldier pose, the train and the
   Design Bureau, plus a check of every preset design (weight, speed, errors) in `gallery.log`.
 - `iron_arsenal --playtest <dir> [su]`: a bot plays a whole game as Germany (or the Soviet Union with `su`)
   with a sensible build order and logs economy, production and every wave. Both factions currently
-  survive 14 waves: riflemen in trenches hold waves 1–2, AT rifles waves 3–4, and AT guns arrive around
+  survive 14 waves or more: riflemen in trenches hold waves 1–2, AT rifles waves 3–4, and AT guns arrive around
   wave 5. With the armour model about a quarter of AT-rifle hits on a light tank ricochet, so the AT rifle
   has 40 mm penetration and 20 damage per penetrating hit (3 AT rifle teams beat a light tank ~7/12).

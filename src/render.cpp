@@ -45,7 +45,8 @@ void Batch::mode(DrawMode m) {
 }
 
 void Batch::push(int tex, V2 p, float u, float v, Color c) {
-    v_[tex].push_back(Vtx{p.x, p.y, depthZ(p.d), u, v, u8(c.r), u8(c.g), u8(c.b), u8(c.a)});
+    float w = p.w;
+    v_[tex].push_back(Vtx{p.x * w, p.y * w, depthZ(p.d) * w, w, u, v, u8(c.r), u8(c.g), u8(c.b), u8(c.a)});
     total_++;
 }
 
@@ -82,7 +83,7 @@ void Batch::line(V2 a, V2 b, float width, Color col) {
     float l = std::sqrt(dx * dx + dy * dy);
     if (l < 1e-4f) return;
     float nx = -dy / l * width * 0.5f, ny = dx / l * width * 0.5f;
-    quad({a.x + nx, a.y + ny, a.d}, {b.x + nx, b.y + ny, b.d}, {b.x - nx, b.y - ny, b.d}, {a.x - nx, a.y - ny, a.d}, col);
+    quad({a.x + nx, a.y + ny, a.d, a.w}, {b.x + nx, b.y + ny, b.d, b.w}, {b.x - nx, b.y - ny, b.d, b.w}, {a.x - nx, a.y - ny, a.d, a.w}, col);
 }
 
 void Batch::rect(float x0, float y0, float x1, float y1, Color col) { quad({x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, col); }
@@ -96,7 +97,7 @@ void Batch::flush() {
         auto& v = v_[t];
         if (v.empty()) continue;
         glBindTexture(GL_TEXTURE_2D, g_tex[t]);
-        glVertexPointer(3, GL_FLOAT, sizeof(Vtx), &v[0].x);
+        glVertexPointer(4, GL_FLOAT, sizeof(Vtx), &v[0].x);
         glTexCoordPointer(2, GL_FLOAT, sizeof(Vtx), &v[0].u);
         glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vtx), &v[0].r);
         glDrawArrays(GL_TRIANGLES, 0, (GLsizei)v.size());
@@ -156,10 +157,19 @@ void Iso::diamondT(int tex, float x0, float y0, float x1, float y1, float z, Col
 }
 
 void Iso::box(float x0, float y0, float x1, float y1, float z0, float z1, Color c) {
-    Color cl = c * shadeFor({0, 1, 0}), cr = c * shadeFor({1, 0, 0}), ct = c * shadeFor({0, 0, 1});
+    Color ct = c * shadeFor({0, 0, 1});
+    ct.a = c.a;
     if (z1 > z0) {
-        b.quad(cam.toScreen(x0, y1, z0), cam.toScreen(x1, y1, z0), cam.toScreen(x1, y1, z1), cam.toScreen(x0, y1, z1), cl);
-        b.quad(cam.toScreen(x1, y0, z0), cam.toScreen(x1, y1, z0), cam.toScreen(x1, y1, z1), cam.toScreen(x1, y0, z1), cr);
+        auto side = [&](float ax, float ay, float bx, float by, P3 n) {
+            if (!cam.facing(n.x, n.y, n.z, (ax + bx) * 0.5f, (ay + by) * 0.5f, (z0 + z1) * 0.5f)) return;
+            Color s = c * shadeFor(n);
+            s.a = c.a;
+            b.quad(cam.toScreen(ax, ay, z0), cam.toScreen(bx, by, z0), cam.toScreen(bx, by, z1), cam.toScreen(ax, ay, z1), s);
+        };
+        side(x0, y1, x1, y1, {0, 1, 0});
+        side(x1, y0, x1, y1, {1, 0, 0});
+        side(x0, y0, x1, y0, {0, -1, 0});
+        side(x0, y0, x0, y1, {-1, 0, 0});
     }
     diamond(x0, y0, x1, y1, z1, ct);
 }
@@ -180,8 +190,11 @@ void Iso::boxT(float x0, float y0, float x1, float y1, float z0, float z1, Color
         }
     };
     if (z1 > z0) {
-        wallRun(x0, y1, x1, y1, {0, 1, 0});
-        wallRun(x1, y0, x1, y1, {1, 0, 0});
+        auto vis = [&](P3 n, float px, float py) { return cam.facing(n.x, n.y, n.z, px, py, (z0 + z1) * 0.5f); };
+        if (vis({0, 1, 0}, (x0 + x1) * 0.5f, y1)) wallRun(x0, y1, x1, y1, {0, 1, 0});
+        if (vis({1, 0, 0}, x1, (y0 + y1) * 0.5f)) wallRun(x1, y0, x1, y1, {1, 0, 0});
+        if (vis({0, -1, 0}, (x0 + x1) * 0.5f, y0)) wallRun(x1, y0, x0, y0, {0, -1, 0});
+        if (vis({-1, 0, 0}, x0, (y0 + y1) * 0.5f)) wallRun(x0, y1, x0, y0, {-1, 0, 0});
     }
     if (roofTex >= 0) {
         Color rc = roof * shadeFor({0, 0, 1});
@@ -196,7 +209,9 @@ void Iso::obox(float cx, float cy, float len, float wid, float ang, float z0, fl
 }
 
 void Iso::line3(float x0, float y0, float z0, float x1, float y1, float z1, float w, Color c) {
-    b.line(cam.toScreen(x0, y0, z0), cam.toScreen(x1, y1, z1), std::max(1.0f, w * cam.zoom), c);
+    V2 p0 = cam.toScreen(x0, y0, z0), p1 = cam.toScreen(x1, y1, z1);
+    if (p0.w <= 0 || p1.w <= 0) return;
+    b.line(p0, p1, std::max(1.0f, w * 0.5f * (cam.zoomAt(p0) + cam.zoomAt(p1))), c);
 }
 
 void Iso::cylinderish(float cx, float cy, float r, float z0, float z1, Color c) {
@@ -209,7 +224,7 @@ void Iso::face(const P3* w, int n, Color c, int tex, const P3* local) {
     if (n < 3) return;
     P3 nrm = norm3(cross3(w[1] - w[0], w[2] - w[0]));
     if (std::fabs(nrm.x) + std::fabs(nrm.y) + std::fabs(nrm.z) < 1e-6f && n > 3) nrm = norm3(cross3(w[2] - w[0], w[3] - w[0]));
-    if (dot3(nrm, P3{1, 1, 1}) < 0) nrm = nrm * -1.0f; // face the viewer
+    if (!cam.facing(nrm.x, nrm.y, nrm.z, w[0].x, w[0].y, w[0].z)) nrm = nrm * -1.0f; // light the side we see
     Color sc = c * shadeFor(nrm);
     sc.a = c.a;
     V2 s[32];
@@ -316,10 +331,11 @@ void Iso::dome(const Xf& f, float cx, float cy, float z0, float rx, float ry, fl
 
 void Iso::sprite(int tex, float x, float y, float z, float size, Color c, float rot) {
     V2 p = cam.toScreen(x, y, z);
-    float r = size * TILE_HW * cam.zoom;
+    if (p.w <= 0) return;
+    float r = size * TILE_HW * cam.zoomAt(p);
     float cr = std::cos(rot) * r, sr = std::sin(rot) * r;
-    V2 a{p.x - cr + sr, p.y - sr - cr, p.d}, bq{p.x + cr + sr, p.y + sr - cr, p.d};
-    V2 cq{p.x + cr - sr, p.y + sr + cr, p.d}, d{p.x - cr - sr, p.y - sr + cr, p.d};
+    V2 a{p.x - cr + sr, p.y - sr - cr, p.d, p.w}, bq{p.x + cr + sr, p.y + sr - cr, p.d, p.w};
+    V2 cq{p.x + cr - sr, p.y + sr + cr, p.d, p.w}, d{p.x - cr - sr, p.y - sr + cr, p.d, p.w};
     float uv[8] = {0, 0, 1, 0, 1, 1, 0, 1};
     b.quadT(tex, a, bq, cq, d, uv, c);
 }

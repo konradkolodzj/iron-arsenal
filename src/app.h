@@ -37,8 +37,9 @@ struct App {
     bool boxSel = false;
     float boxX0 = 0, boxY0 = 0;
     int lastBeltX = -1, lastBeltY = -1;
-    bool panning = false;
+    bool panning = false, orbiting = false;
     float panX = 0, panY = 0;
+    float grabX = 0, grabY = 0; // ground point held while middle-dragging
 
     // windows
     bool showLogistics = false, showLabour = false, showArmory = false, showDesign = false;
@@ -52,6 +53,7 @@ struct App {
     Design pvDesign;
     bool restartConfirm = false;
 
+    App() { cam.persp = true; }
     void startGame(Faction f);
 };
 

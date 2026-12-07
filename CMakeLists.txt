@@ -74,7 +74,7 @@ if(MSVC)
   set_target_properties(iron_arsenal PROPERTIES WIN32_EXECUTABLE TRUE)
   target_link_options(iron_arsenal PRIVATE /ENTRY:mainCRTStartup)
   # symbols for release builds too (crash traces); the .pdb is not needed to run the game
-  target_compile_options(iron_arsenal PRIVATE $<$<CONFIG:Release>:/Zi>)
+  target_compile_options(iron_arsenal PRIVATE $<$<CONFIG:Release>:/Zi /Oy->)
   target_link_options(iron_arsenal PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
 elseif(WIN32)
   target_link_options(iron_arsenal PRIVATE -mwindows)

@@ -56,6 +56,7 @@ void Game::init(Faction f) {
             }
             decor[y * MAP_W + x] = d;
         }
+    genBattlefield();
     place(B_HQ, HQ_X, HQ_Y, 0, true);
     designs = defaultDesigns(f);
     stock.fill(0);
@@ -114,6 +115,66 @@ Unit* Game::unitById(int id) {
     return nullptr;
 }
 
+// ============================================================ battlefield props
+static float hashf(int a, int b) {
+    unsigned h = (unsigned)(a * 73856093 ^ b * 19349663) + 0x9e3779b9u;
+    h = (h ^ (h >> 15)) * 2246822519u;
+    h = (h ^ (h >> 13)) * 3266489917u;
+    return ((h ^ (h >> 16)) & 0xffffff) / 16777215.0f;
+}
+
+void Game::genBattlefield() {
+    ruins.clear(); wire.clear(); hedgehogs.clear();
+    auto D = [&](int x, int y) -> uint8_t& { return decor[y * MAP_W + x]; };
+    // scattered rocks and shell-shattered trees, thick hedgerows between fields
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = FRONT_X + 1; x < MAP_W; x++) {
+            float r = hashf(x, y);
+            if (D(x, y) == 0) {
+                if (r < 0.012f) D(x, y) = DC_ROCK;
+                else if (r < 0.03f && x < FRONT_X + 22) D(x, y) = DC_STUMP;
+            }
+        }
+    for (int k = 0; k < 4; k++) { // hedgerows running north-south with gaps
+        int hx = FRONT_X + 18 + k * 11 + (int)(hashf(k, 7) * 4);
+        for (int y = 2; y < MAP_H - 2; y++) {
+            int x = hx + (int)(2 * std::sin(y * 0.15f + k));
+            if (x >= MAP_W) continue;
+            if (hashf(x, y + 50) < 0.82f && (y / 5 + k) % 4 != 0) D(x, y) = DC_HEDGE;
+        }
+    }
+    // the road clears everything in its way
+    for (int x = FRONT_X - 1; x < MAP_W; x++)
+        for (int y = 0; y < MAP_H; y++)
+            if (std::fabs(y + 0.5f - roadY(x + 0.5f)) < 1.3f) D(x, y) = DC_ROAD;
+    // two shelled villages along the road
+    const float vx[2] = {FRONT_X + 22.0f, FRONT_X + 46.0f};
+    for (int v = 0; v < 2; v++)
+        for (int k = 0; k < 6; k++) {
+            float w = 2.0f + hashf(v * 10 + k, 1) * 1.2f, h = 1.6f + hashf(v * 10 + k, 2) * 0.8f;
+            float hx = vx[v] + (k / 2 - 1) * 3.6f + hashf(v * 10 + k, 3) * 0.8f;
+            float side = k % 2 ? 1.0f : -1.0f;
+            float hy = roadY(hx + w * 0.5f) + side * (2.0f + hashf(v * 10 + k, 4) * 0.8f) - (side < 0 ? h : 0);
+            if (hx < FRONT_X + 4 || hx + w > MAP_W - 1 || hy < 1 || hy + h > MAP_H - 1) continue;
+            ruins.push_back({hx, hy, w, h, v * 10 + k});
+            for (int y = (int)hy - 1; y <= (int)(hy + h) + 1; y++)
+                for (int x = (int)hx - 1; x <= (int)(hx + w) + 1; x++)
+                    if (inMap(x, y) && D(x, y) != DC_ROAD) D(x, y) = (x >= hx && x < hx + w && y >= hy && y < hy + h) ? DC_RUIN : 0;
+        }
+    // a belt of barbed wire across no-man's land, cut in places, open at the road
+    for (float y = 1.5f; y < MAP_H - 1; y += 0.9f) {
+        float x = FRONT_X + 11 + 1.2f * std::sin(y * 0.33f);
+        bool gap = std::fabs(y - roadY(x)) < 2.0f || hashf((int)(y * 3), 9) < 0.12f;
+        wire.push_back({x, y, gap});
+    }
+    // anti-tank hedgehogs in front of the wire
+    for (int i = 0; i < 26; i++) {
+        float y = 2 + hashf(i, 11) * (MAP_H - 4), x = FRONT_X + 13.5f + hashf(i, 12) * 3;
+        if (std::fabs(y - roadY(x)) < 1.6f) continue;
+        hedgehogs.push_back({x, y, hashf(i, 13) * 3});
+    }
+}
+
 // ============================================================ building
 bool Game::canPlace(BType t, int x, int y, int dir, std::string* why) const {
     const BuildingDef& d = BDEFS[t];
@@ -123,6 +184,9 @@ bool Game::canPlace(BType t, int x, int y, int dir, std::string* why) const {
     for (int j = 0; j < d.h; j++)
         for (int i = 0; i < d.w; i++)
             if (grid[(y + j) * MAP_W + (x + i)] >= 0) return fail("Tile occupied");
+    for (int j = 0; j < d.h; j++)
+        for (int i = 0; i < d.w; i++)
+            if (decor[(y + j) * MAP_W + (x + i)] == DC_RUIN) return fail("Ruins in the way");
     if (t == B_TRENCH) {
         if (x < FRONT_X) return fail("Trenches go on the front line (east of the factory)");
     } else if (x + d.w > FRONT_X) {
@@ -787,6 +851,7 @@ void Game::update(float dt) {
     updateFactory(dt);
     updateWaves(dt);
     updateBattle(dt);
+    updateTroops(dt);
     updateVisuals(dt);
     for (auto& t : tracers) t.t -= dt;
     tracers.erase(std::remove_if(tracers.begin(), tracers.end(), [](const Tracer& t) { return t.t <= 0; }), tracers.end());

@@ -144,36 +144,58 @@ static void handleInput(App& a, float dt) {
     bool kb = !io.WantCaptureKeyboard;
     bool ms = !io.WantCaptureMouse;
 
-    // camera
+    // camera (3D): WASD / arrows pan, wheel zooms toward the cursor, middle-drag pans,
+    // Q/E or Shift+middle-drag orbit, PageUp/PageDown or Shift+middle-drag tilt, Home resets the view
+    cam.update();
     if (kb) {
-        float sp = 900.0f * dt / cam.zoom;
-        if (ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_UpArrow)) cam.y -= sp;
-        if (ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_DownArrow)) cam.y += sp;
-        if (ImGui::IsKeyDown(ImGuiKey_A) || ImGui::IsKeyDown(ImGuiKey_LeftArrow)) cam.x -= sp;
-        if (ImGui::IsKeyDown(ImGuiKey_D) || ImGui::IsKeyDown(ImGuiKey_RightArrow)) cam.x += sp;
+        float sp = 22.0f * dt / cam.zoom; // tiles per second
+        float fwdX = -std::cos(cam.yaw), fwdY = -std::sin(cam.yaw); // away from the camera, on the ground
+        float rgtX = std::sin(cam.yaw), rgtY = -std::cos(cam.yaw);
+        if (ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_UpArrow)) { cam.tx += fwdX * sp; cam.ty += fwdY * sp; }
+        if (ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_DownArrow)) { cam.tx -= fwdX * sp; cam.ty -= fwdY * sp; }
+        if (ImGui::IsKeyDown(ImGuiKey_A) || ImGui::IsKeyDown(ImGuiKey_LeftArrow)) { cam.tx -= rgtX * sp; cam.ty -= rgtY * sp; }
+        if (ImGui::IsKeyDown(ImGuiKey_D) || ImGui::IsKeyDown(ImGuiKey_RightArrow)) { cam.tx += rgtX * sp; cam.ty += rgtY * sp; }
+        if (ImGui::IsKeyDown(ImGuiKey_Q)) cam.yaw += 1.6f * dt;
+        if (ImGui::IsKeyDown(ImGuiKey_E)) cam.yaw -= 1.6f * dt;
+        if (ImGui::IsKeyDown(ImGuiKey_PageUp)) cam.pitch += 0.9f * dt;
+        if (ImGui::IsKeyDown(ImGuiKey_PageDown)) cam.pitch -= 0.9f * dt;
+        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) { cam.yaw = 0.7853982f; cam.pitch = 0.72f; }
+        cam.update();
     }
     if (ms && io.MouseWheel != 0) {
-        float wx = (a.mx - cam.sw * 0.5f) / cam.zoom + cam.x;
-        float wy = (a.my - cam.sh * 0.5f) / cam.zoom + cam.y;
-        cam.zoom = std::clamp(cam.zoom * std::pow(1.15f, io.MouseWheel), 0.25f, 4.0f);
-        cam.x = wx - (a.mx - cam.sw * 0.5f) / cam.zoom;
-        cam.y = wy - (a.my - cam.sh * 0.5f) / cam.zoom;
+        V2 g0 = cam.toGrid(a.mx, a.my);
+        cam.zoom = std::clamp(cam.zoom * std::pow(1.15f, io.MouseWheel), 0.22f, 4.5f);
+        cam.update();
+        V2 g1 = cam.toGrid(a.mx, a.my);
+        cam.tx += g0.x - g1.x;
+        cam.ty += g0.y - g1.y;
+        cam.update();
     }
-    if (ms && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) { a.panning = true; a.panX = a.mx; a.panY = a.my; }
+    if (ms && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
+        a.panning = true;
+        a.orbiting = io.KeyShift;
+        a.panX = a.mx; a.panY = a.my;
+        V2 gp = cam.toGrid(a.mx, a.my);
+        a.grabX = gp.x; a.grabY = gp.y;
+    }
     if (a.panning) {
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle)) a.panning = false;
-        else {
-            cam.x -= (a.mx - a.panX) / cam.zoom;
-            cam.y -= (a.my - a.panY) / cam.zoom;
+        else if (a.orbiting) {
+            cam.yaw -= (a.mx - a.panX) * 0.006f;
+            cam.pitch += (a.my - a.panY) * 0.004f;
             a.panX = a.mx; a.panY = a.my;
+        } else {
+            // keep the grabbed ground point under the cursor
+            V2 gp = cam.toGrid(a.mx, a.my);
+            cam.tx += a.grabX - gp.x;
+            cam.ty += a.grabY - gp.y;
         }
     }
     // keep the map in view
-    {
-        float minx = -MAP_H * TILE_HW, maxx = MAP_W * TILE_HW;
-        cam.x = std::clamp(cam.x, minx, maxx);
-        cam.y = std::clamp(cam.y, 0.0f, (MAP_W + MAP_H) * TILE_HH);
-    }
+    cam.pitch = std::clamp(cam.pitch, 0.38f, 1.45f);
+    cam.tx = std::clamp(cam.tx, -4.0f, MAP_W + 4.0f);
+    cam.ty = std::clamp(cam.ty, -4.0f, MAP_H + 4.0f);
+    cam.update();
 
     a.hover = cam.toGrid(a.mx, a.my);
     a.hx = (int)std::floor(a.hover.x);
@@ -243,6 +265,7 @@ static void handleInput(App& a, float dt) {
                 Unit& u = g.units[i];
                 if (u.team != 0) continue;
                 float d = std::hypot(u.x - a.hover.x, u.y - a.hover.y);
+                for (auto& m : u.troops) d = std::min(d, std::hypot(m.x - a.hover.x, m.y - a.hover.y) + 0.15f);
                 if (d < best) { best = d; pick = i; }
             }
             if (!shift) for (auto& u : g.units) u.selected = false;
@@ -318,6 +341,7 @@ bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input) {
     if (fbw <= 0 || fbh <= 0) return false;
     a.cam.sw = ww;
     a.cam.sh = wh;
+    a.cam.update();
     {
         // the UI grows and shrinks with the window (in steps of 5% so a resize doesn't rebuild the font every frame)
         float s = std::clamp(std::min(ww / 1600.0f, wh / 900.0f), 0.75f, 3.0f);
@@ -333,6 +357,7 @@ bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input) {
         drawMenu(a);
     } else {
         if (input) handleInput(a, dt);
+        a.cam.update();
         bool frozen = a.g.gameOver || (a.g.victory && !a.g.victoryShown);
         if (!frozen && a.speed > 0) {
             float total = dt * a.speed;

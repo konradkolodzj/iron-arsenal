@@ -1,39 +1,105 @@
-// Batched OpenGL 1.1 renderer with a depth buffer, procedural textures and an isometric camera.
+// Batched OpenGL 1.1 renderer with a depth buffer, procedural textures and a camera that is either isometric
+// (the design preview) or a free 3D perspective camera (the game view).
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
 #include "defs.h"
 
-// Screen-space point. d is the isometric depth (gx + gy + z; larger = nearer the viewer), 0 for 2D.
+// Screen-space point. d is the depth (larger = nearer the viewer), 0 for 2D.
+// w is the clip-space w of a perspective projection (1 otherwise): the batch hands GL (x*w, y*w, z*w, w), so
+// GL clips at the near plane and interpolates textures with perspective correction.
 struct V2 {
     float x, y;
     float d = 0;
+    float w = 1;
 };
 
 constexpr float TILE_HW = 32.0f; // half tile width in pixels (zoom 1)
 constexpr float TILE_HH = 16.0f; // half tile height
 constexpr float Z_PX = 32.0f;    // pixels per unit of height
 
+constexpr float CAM_NEAR = 0.25f, CAM_FAR = 600.0f; // tiles
+constexpr float PX_PER_TILE = 40.0f;                   // perspective: pixels per tile at the look-at point at zoom 1
+
 struct Camera {
+    // isometric
     float x = 0, y = 0; // world pixel coords at screen centre
-    float zoom = 0.8f;
+    float zoom = 0.8f;  // also the perspective zoom (distance = focal / (PX_PER_TILE * zoom))
     int sw = 1280, sh = 720;
     float ox = 0, oy = 0; // extra screen offset (used by the design preview)
-    V2 toScreen(float gx, float gy, float z = 0) const {
-        float wx = (gx - gy) * TILE_HW;
-        float wy = (gx + gy) * TILE_HH - z * Z_PX;
-        return {(wx - x) * zoom + sw * 0.5f + ox, (wy - y) * zoom + sh * 0.5f + oy, gx + gy + z};
+    // perspective (the game view)
+    bool persp = false;
+    float tx = 0, ty = 0;        // the ground point looked at (tiles)
+    float yaw = 0.7853982f;      // direction from the target to the camera (45 deg = the classic isometric angle)
+    float pitch = 0.72f;         // elevation of the camera above the ground plane (rad)
+    float fov = 0.70f;           // vertical field of view (rad)
+    // derived by update()
+    float ex = 0, ey = 0, ez = 0;            // eye
+    float rx = 1, ry = 0;                    // right (horizontal)
+    float ux = 0, uy = 0, uz = 1;            // up
+    float fx = 0, fy = 1, fz = 0;            // forward
+    float focal = 600, dist = 20;
+
+    void update() {
+        if (!persp) return;
+        focal = (sh * 0.5f) / std::tan(fov * 0.5f);
+        dist = focal / (PX_PER_TILE * std::max(0.05f, zoom));
+        float cp = std::cos(pitch), sp = std::sin(pitch), cy = std::cos(yaw), sy = std::sin(yaw);
+        ex = tx + dist * cp * cy; ey = ty + dist * cp * sy; ez = dist * sp;
+        fx = -cp * cy; fy = -cp * sy; fz = -sp;
+        rx = sy; ry = -cy;
+        ux = -sp * cy; uy = -sp * sy; uz = cp;
     }
+    V2 toScreen(float gx, float gy, float z = 0) const {
+        if (!persp) {
+            float wx = (gx - gy) * TILE_HW;
+            float wy = (gx + gy) * TILE_HH - z * Z_PX;
+            return {(wx - x) * zoom + sw * 0.5f + ox, (wy - y) * zoom + sh * 0.5f + oy, gx + gy + z, 1};
+        }
+        float vx = gx - ex, vy = gy - ey, vz = z - ez;
+        float xc = vx * rx + vy * ry;
+        float yc = vx * ux + vy * uy + vz * uz;
+        float zc = vx * fx + vy * fy + vz * fz;
+        float w = zc;
+        if (std::fabs(w) < 1e-4f) w = w < 0 ? -1e-4f : 1e-4f;
+        const float A = (CAM_FAR + CAM_NEAR) / (CAM_FAR - CAM_NEAR), B = -2 * CAM_FAR * CAM_NEAR / (CAM_FAR - CAM_NEAR);
+        float zv = -(A * zc + B) / w; // the batch's z before glOrtho negates it: 1 at the near plane
+        return {sw * 0.5f + ox + focal * xc / w, sh * 0.5f + oy - focal * yc / w, 55.0f + 125.0f * zv, w};
+    }
+    // the ground point (z = 0) under a screen position
     V2 toGrid(float sx, float sy) const {
-        float wx = (sx - ox - sw * 0.5f) / zoom + x;
-        float wy = (sy - oy - sh * 0.5f) / zoom + y;
-        float a = wx / TILE_HW, b = wy / TILE_HH;
-        return {(a + b) * 0.5f, (b - a) * 0.5f};
+        if (!persp) {
+            float wx = (sx - ox - sw * 0.5f) / zoom + x;
+            float wy = (sy - oy - sh * 0.5f) / zoom + y;
+            float a = wx / TILE_HW, b = wy / TILE_HH;
+            return {(a + b) * 0.5f, (b - a) * 0.5f};
+        }
+        float a = (sx - ox - sw * 0.5f) / focal, b = -(sy - oy - sh * 0.5f) / focal;
+        float dx = fx + rx * a + ux * b, dy = fy + ry * a + uy * b, dz = fz + uz * b;
+        if (dz > -0.02f) dz = -0.02f; // above the horizon: a point far away
+        float t = -ez / dz;
+        return {ex + dx * t, ey + dy * t};
     }
     void centerOn(float gx, float gy) {
         x = (gx - gy) * TILE_HW;
         y = (gx + gy) * TILE_HH;
+        tx = gx;
+        ty = gy;
+        update();
+    }
+    // pixels-per-tile scale at a projected point, in units of the isometric zoom (sizes of sprites, lines, labels)
+    float zoomAt(const V2& p) const { return persp ? (p.w > 0.01f ? focal / (PX_PER_TILE * p.w) : 0.0f) : zoom; }
+    // sort key: larger = nearer the viewer
+    float nearness(float gx, float gy, float z) const {
+        if (!persp) return gx + gy + z;
+        return -((gx - ex) * fx + (gy - ey) * fy + (z - ez) * fz);
+    }
+    // does a surface normal at p face the viewer?
+    bool facing(float nx, float ny, float nz, float px, float py, float pz) const {
+        if (!persp) return nx + ny + nz >= 0;
+        return nx * (ex - px) + ny * (ey - py) + nz * (ez - pz) >= 0;
     }
 };
 
@@ -49,7 +115,7 @@ enum TexId {
 void initTextures(); // call once with a current GL context
 
 struct Vtx {
-    float x, y, z;
+    float x, y, z, w;
     float u, v;
     uint8_t r, g, b, a;
 };

@@ -361,6 +361,26 @@ static void inspector(App& a) {
         std::map<std::string, int> counts;
         for (auto& u : g.units) if (u.selected) counts[u.name]++;
         for (auto& kv : counts) ImGui::BulletText("%dx %s", kv.second, kv.first.c_str());
+        {   // split one rifle squad in two, or merge selected rifle squads
+            std::vector<int> rifles;
+            for (int i = 0; i < (int)g.units.size(); i++) {
+                const Unit& u = g.units[i];
+                if (u.selected && u.alive && u.team == 0 && u.kind == UK_INF && u.w1 == W_RIFLE) rifles.push_back(i);
+            }
+            if (rifles.size() == 1 && g.units[rifles[0]].men >= 2) {
+                if (ImGui::Button("Split squad")) {
+                    if (g.splitSquad(rifles[0])) g.notify("Squad split: the new half moves out to the flank.", Color(0.7f, 0.9f, 0.7f));
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Half the men form a second squad beside this one.");
+            }
+            if (rifles.size() >= 2) {
+                if (ImGui::Button("Merge squads")) {
+                    if (g.mergeSquads(rifles)) g.notify("Squads merged.", Color(0.7f, 0.9f, 0.7f));
+                    else g.notify("Can't merge: a squad has at most 10 men.", Color(1, 0.6f, 0.4f));
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The selected rifle squads become one (up to 10 men).");
+            }
+        }
         if (selUnits == 1) {
             for (auto& u : g.units) {
                 if (!u.selected) continue;
@@ -593,6 +613,8 @@ static void helpWindow(App& a) {
     if (!ImGui::Begin("Help - Quick start", &a.showHelp)) { ImGui::End(); return; }
     ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "Controls");
     ImGui::BulletText("WASD / arrows / middle-drag: pan.  Mouse wheel: zoom.");
+    ImGui::BulletText("Q / E or Shift + middle-drag: rotate the camera.  PageUp / PageDown: tilt.  Home: reset the view.");
+    ImGui::BulletText("Squads: each man finds his own place. Select a rifle squad and press Split squad, or select several and Merge squads.");
     ImGui::BulletText("Space: pause.  1 / 2 / 3: speed 1x / 2x / 4x.");
     ImGui::BulletText("Left click: select building / unit.  Drag: box-select units.");
     ImGui::BulletText("Right click: move selected units (or cancel building tool).");

@@ -28,7 +28,12 @@ static float vnoise(float x, float y) {
     return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
 }
 
-static bool onScreen(const Camera& c, V2 p, float m = 120) { return p.x > -m && p.y > -m && p.x < c.sw + m && p.y < c.sh + m; }
+// culling: m is a margin in pixels at the isometric zoom; in perspective it grows for things near the camera
+static bool onScreen(const Camera& c, V2 p, float m = 120) {
+    if (p.w <= 0) return false;
+    if (c.persp) m *= std::max(1.0f, c.zoomAt(p) / std::max(0.05f, c.zoom));
+    return p.x > -m && p.y > -m && p.x < c.sw + m && p.y < c.sh + m;
+}
 
 // flat textured quad lying on the ground, uv 0..1 (decals, blob shadows)
 static void groundDecal(Iso& iso, int tex, float cx, float cy, float rx, float ry, float ang, float z, Color c) {
@@ -127,10 +132,48 @@ static void drawGroundDecals(App& a, Iso& iso) {
         }
 }
 
+// ------------------------------------------------------------------ trees (map and countryside)
+static void drawBush(Iso& iso, int x, int y, float cx, float cy, Color tint) {
+    Xf w0(0, 0, 0, 0);
+    for (int k = 0; k < 3; k++) {
+        float ox = (hash2(x + k, y) - 0.5f) * 0.35f, oy = (hash2(x, y + k) - 0.5f) * 0.35f;
+        float r = 0.16f + 0.08f * hash2(x + k, y + k);
+        iso.dome(w0, cx + ox, cy + oy, 0, r, r, r * 1.1f, 8, tint, TX_LEAVES);
+    }
+}
+static void drawLeafTree(Iso& iso, int x, int y, float cx, float cy, float h, Color tint, bool cheap = false) {
+    Xf w0(0, 0, 0, 0);
+    float th = 0.8f + 0.5f * h;
+    iso.cyl(w0, {cx, cy, 0}, {cx, cy, th}, 0.05f, 0.035f, cheap ? 4 : 6, Color(0.36f, 0.27f, 0.2f), TX_PLANKS);
+    for (int k = 0; k < (cheap ? 2 : 3); k++) {
+        float ox = (hash2(x + k, y + 3) - 0.5f) * 0.3f, oy = (hash2(x + 3, y + k) - 0.5f) * 0.3f;
+        float r = 0.3f + 0.12f * hash2(x + k, y + 2 * k);
+        float z = th - 0.25f + 0.15f * k;
+        if (!cheap) iso.cyl(w0, {cx + ox, cy + oy, z - r * 0.4f}, {cx + ox, cy + oy, z}, r * 0.7f, r, 8, tint, TX_LEAVES, true);
+        iso.dome(w0, cx + ox, cy + oy, cheap ? z - r * 0.4f : z, r, r, r * (cheap ? 1.2f : 0.8f), cheap ? 6 : 8, tint, TX_LEAVES);
+    }
+}
+static void drawPine(Iso& iso, float cx, float cy, float h, Color tint, bool cheap = false) {
+    Xf w0(0, 0, 0, 0);
+    float th = 1.4f + 0.8f * h;
+    iso.cyl(w0, {cx, cy, 0}, {cx, cy, th * 0.3f}, 0.05f, 0.04f, cheap ? 4 : 6, Color(0.35f, 0.25f, 0.18f), TX_PLANKS);
+    int segs = cheap ? 6 : 8;
+    for (int k = 0; k < 3; k++) {
+        float z0 = th * (0.18f + 0.24f * k), z1 = z0 + th * (0.42f - 0.06f * k);
+        float r = (0.42f - 0.1f * k) * (0.8f + 0.4f * h);
+        float fp[16];
+        for (int i = 0; i < segs; i++) {
+            float t = (i + 0.5f) * 2 * PI_F / segs;
+            fp[i * 2] = cx + std::cos(t) * r;
+            fp[i * 2 + 1] = cy + std::sin(t) * r;
+        }
+        iso.frustum(w0, fp, segs, z0, z1, 0.06f, tint, TX_PINE);
+    }
+}
+
 static void drawVegetation(App& a, Iso& iso) {
     Game& g = a.g;
     float m = 160 * a.cam.zoom + 40;
-    Xf w0(0, 0, 0, 0);
     for (int y = 0; y < MAP_H; y++)
         for (int x = 0; x < MAP_W; x++) {
             uint8_t d = g.decor[y * MAP_W + x];
@@ -140,37 +183,200 @@ static void drawVegetation(App& a, Iso& iso) {
             float cx = x + 0.3f + 0.4f * hash2(x, y + 5), cy = y + 0.3f + 0.4f * hash2(x + 9, y);
             float h = hash2(x + 2, y + 7);
             Color tint(0.85f + 0.3f * h, 0.9f + 0.2f * h, 0.8f);
-            if (d == 2) { // bush: a few overlapping leafy domes
+            if (d == 2) drawBush(iso, x, y, cx, cy, tint);
+            else if (d == 4) drawLeafTree(iso, x, y, cx, cy, h, tint);
+            else drawPine(iso, cx, cy, h, tint);
+        }
+    // rocks, shell-shattered trees and hedgerows on the battlefield
+    Xf w0(0, 0, 0, 0);
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = FRONT_X; x < MAP_W; x++) {
+            uint8_t d = g.decor[y * MAP_W + x];
+            if (d != DC_ROCK && d != DC_STUMP && d != DC_HEDGE) continue;
+            if (g.at(x, y) >= 0) continue;
+            if (!onScreen(a.cam, a.cam.toScreen(x + 0.5f, y + 0.5f), m)) continue;
+            float cx = x + 0.3f + 0.4f * hash2(x, y + 5), cy = y + 0.3f + 0.4f * hash2(x + 9, y);
+            float h = hash2(x + 2, y + 7);
+            if (d == DC_ROCK) {
+                Color stone(0.62f + 0.1f * h, 0.6f + 0.1f * h, 0.56f + 0.08f * h);
+                iso.dome(w0, cx, cy, -0.03f, 0.22f + 0.12f * h, 0.16f + 0.1f * h, 0.16f + 0.1f * h, 7, stone, TX_CONCRETE);
+                iso.dome(w0, cx + 0.22f, cy + 0.12f, -0.02f, 0.11f, 0.09f, 0.08f, 6, stone * 0.9f, TX_CONCRETE);
+            } else if (d == DC_STUMP) { // a tree snapped by shellfire, its crown lying beside it
+                Color bark(0.32f, 0.25f, 0.19f), wood(0.62f, 0.5f, 0.36f);
+                float th = 0.25f + 0.35f * h;
+                iso.cyl(w0, {cx, cy, 0}, {cx, cy, th}, 0.07f, 0.055f, 6, bark, TX_PLANKS);
                 for (int k = 0; k < 3; k++) {
-                    float ox = (hash2(x + k, y) - 0.5f) * 0.35f, oy = (hash2(x, y + k) - 0.5f) * 0.35f;
-                    float r = 0.16f + 0.08f * hash2(x + k, y + k);
-                    iso.dome(w0, cx + ox, cy + oy, 0, r, r, r * 1.1f, 8, tint, TX_LEAVES);
+                    float an = k * 2.1f + h * 5;
+                    iso.rod(w0, {cx + std::cos(an) * 0.03f, cy + std::sin(an) * 0.03f, th - 0.02f},
+                            {cx + std::cos(an) * 0.06f, cy + std::sin(an) * 0.06f, th + 0.12f + 0.1f * hash2(x + k, y)}, 0.025f, wood);
                 }
-            } else if (d == 4) { // deciduous tree
-                float th = 0.8f + 0.5f * h;
-                iso.cyl(w0, {cx, cy, 0}, {cx, cy, th}, 0.05f, 0.035f, 6, Color(0.36f, 0.27f, 0.2f), TX_PLANKS);
+                if (h > 0.4f) {
+                    float an = h * 9, l = 0.7f + 0.4f * h;
+                    P3 b0{cx + std::cos(an) * 0.15f, cy + std::sin(an) * 0.15f, 0.05f}, b1{cx + std::cos(an) * l, cy + std::sin(an) * l, 0.07f};
+                    iso.cyl(w0, b0, b1, 0.06f, 0.035f, 6, bark, TX_PLANKS);
+                    iso.rod(w0, b1 * 0.6f + b0 * 0.4f, b1 * 0.6f + b0 * 0.4f + P3{-std::sin(an) * 0.25f, std::cos(an) * 0.25f, 0.12f}, 0.02f, bark);
+                }
+            } else { // hedgerow: a dense row of shrubs with the odd tree
+                Color tint(0.78f + 0.2f * h, 0.86f + 0.15f * h, 0.74f);
                 for (int k = 0; k < 3; k++) {
-                    float ox = (hash2(x + k, y + 3) - 0.5f) * 0.3f, oy = (hash2(x + 3, y + k) - 0.5f) * 0.3f;
-                    float r = 0.3f + 0.12f * hash2(x + k, y + 2 * k);
-                    float z = th - 0.25f + 0.15f * k;
-                    iso.cyl(w0, {cx + ox, cy + oy, z - r * 0.4f}, {cx + ox, cy + oy, z}, r * 0.7f, r, 8, tint, TX_LEAVES, true);
-                    iso.dome(w0, cx + ox, cy + oy, z, r, r, r * 0.8f, 8, tint, TX_LEAVES);
+                    float oy = y + 0.17f + k * 0.33f, ox = x + 0.5f + (hash2(x + k, y + 3) - 0.5f) * 0.3f;
+                    float r = 0.24f + 0.1f * hash2(x + k, y + k);
+                    iso.dome(w0, ox, oy, 0, r, r * 0.9f, r * 1.25f, 7, tint, TX_LEAVES);
                 }
-            } else { // pine: stacked cones
-                float th = 1.4f + 0.8f * h;
-                iso.cyl(w0, {cx, cy, 0}, {cx, cy, th * 0.3f}, 0.05f, 0.04f, 6, Color(0.35f, 0.25f, 0.18f), TX_PLANKS);
-                for (int k = 0; k < 3; k++) {
-                    float z0 = th * (0.18f + 0.24f * k), z1 = z0 + th * (0.42f - 0.06f * k);
-                    float r = (0.42f - 0.1f * k) * (0.8f + 0.4f * h);
-                    float fp[16];
-                    for (int i = 0; i < 8; i++) {
-                        float t = (i + 0.5f) * 2 * PI_F / 8;
-                        fp[i * 2] = cx + std::cos(t) * r;
-                        fp[i * 2 + 1] = cy + std::sin(t) * r;
-                    }
-                    iso.frustum(w0, fp, 8, z0, z1, 0.06f, tint, TX_PINE);
-                }
+                if (h < 0.12f) drawLeafTree(iso, x, y, cx, cy, h + 0.5f, tint);
             }
+        }
+}
+
+// ------------------------------------------------------------------ sky and the countryside around the map
+static const Color HAZE(0.70f, 0.74f, 0.72f);
+static const int CS_R = 128, CS_CELL = 4, CS_FIELD = 16;
+
+// distance (tiles) from the map rectangle
+static float outsideMap(float x, float y) {
+    float dx = std::max(std::max(-x, x - MAP_W), 0.0f), dy = std::max(std::max(-y, y - MAP_H), 0.0f);
+    return std::sqrt(dx * dx + dy * dy);
+}
+// field type of the countryside cell holding (x, y): 0 meadow, 1 wheat, 2 ploughed, 3 pasture, 4 woods
+static int fieldType(float x, float y) {
+    int fx = (int)std::floor(x / CS_FIELD), fy = (int)std::floor(y / CS_FIELD);
+    float h = hash2(fx * 7 + 3, fy * 13 + 1);
+    if (outsideMap(x, y) < 6) return h < 0.3f ? 4 : 0;
+    return h < 0.3f ? 0 : h < 0.45f ? 1 : h < 0.6f ? 2 : h < 0.75f ? 3 : 4;
+}
+
+static void drawSky(App& a, Batch& b) {
+    const Camera& c = a.cam;
+    float W = (float)c.sw, H = (float)c.sh;
+    float hl = std::sqrt(c.fx * c.fx + c.fy * c.fy);
+    float hy = -1e9f;
+    if (hl > 1e-3f) {
+        V2 p = c.toScreen(c.ex + c.fx / hl * 500, c.ey + c.fy / hl * 500, c.ez);
+        if (p.w > 0) hy = p.y;
+    }
+    float uv[8] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    Color top(0.38f, 0.52f, 0.68f), mid(0.58f, 0.68f, 0.76f);
+    if (hy > 0) {
+        float y0 = std::min(0.0f, hy - H * 0.9f), ym = hy - H * 0.12f;
+        auto band = [&](float ya, float yb, Color ca, Color cb) {
+            b.quadT4(TX_WHITE, {0, ya}, {W, ya}, {W, yb}, {0, yb}, uv, ca, ca, cb, cb);
+        };
+        band(y0, ym, top, mid);
+        band(ym, hy, mid, HAZE);
+    }
+    float g0 = std::max(0.0f, hy);
+    if (g0 < H) b.quadT4(TX_WHITE, {0, g0}, {W, g0}, {W, H}, {0, H}, uv, HAZE, HAZE, HAZE, HAZE);
+}
+
+static Color fieldColor(int t, float x, float y) {
+    float n = 0.9f + 0.2f * vnoise(x * 0.13f, y * 0.13f);
+    switch (t) {
+    case 1: return Color(1.28f * n, 1.12f * n, 0.55f * n);   // ripe wheat
+    case 2: return Color(0.78f * n, 0.72f * n, 0.66f * n);   // ploughed (mud texture)
+    case 3: return Color(0.82f * n, 0.95f * n, 0.72f * n);   // lush pasture
+    case 4: return Color(0.72f * n, 0.80f * n, 0.62f * n);   // woodland floor
+    default: return groundTint(x, y, true);
+    }
+}
+
+static void drawCountryside(App& a, Iso& iso) {
+    if (!a.cam.persp) return;
+    float m = 140 * a.cam.zoom + 60;
+    for (int y = -CS_R; y < MAP_H + CS_R; y += CS_CELL)
+        for (int x = -CS_R; x < MAP_W + CS_R; x += CS_CELL) {
+            if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H) continue;
+            if (!onScreen(a.cam, a.cam.toScreen(x + 2.0f, y + 2.0f), m)) continue;
+            int t = fieldType(x + 2.0f, y + 2.0f);
+            int tex = t == 2 ? TX_MUD : TX_GRASS;
+            float x0 = (float)x, y0 = (float)y, x1 = x0 + CS_CELL, y1 = y0 + CS_CELL, s = 0.25f;
+            float uv[8] = {x0 * s, y0 * s, x1 * s, y0 * s, x1 * s, y1 * s, x0 * s, y1 * s};
+            if (t == 1) { // wheat rows run across the field
+                for (int i = 0; i < 8; i += 2) std::swap(uv[i], uv[i + 1]);
+            }
+            iso.b.quadT4(tex, a.cam.toScreen(x0, y0), a.cam.toScreen(x1, y0), a.cam.toScreen(x1, y1), a.cam.toScreen(x0, y1), uv,
+                         fieldColor(t, x0, y0), fieldColor(t, x1, y0), fieldColor(t, x1, y1), fieldColor(t, x0, y1));
+        }
+    // hedgerows along field edges and woods near the map
+    float tm = 160 * a.cam.zoom + 40;
+    for (int y = -40; y < MAP_H + 40; y += 2)
+        for (int x = -40; x < MAP_W + 40; x += 2) {
+            float cx = x + 0.4f + 1.2f * hash2(x + 11, y), cy = y + 0.4f + 1.2f * hash2(x, y + 17);
+            float out = outsideMap(cx, cy);
+            if (out < 1.5f) continue;
+            if (cx > -3.5f && cx < 5.5f) continue; // keep the railway clear
+            if (cx > FRONT_X - 2 && std::fabs(cy - Game::roadY(cx)) < 2.2f) continue; // and the road
+            int t = fieldType(cx, cy);
+            bool edgeX = std::fmod(cx + 4096.0f, (float)CS_FIELD) < 1.2f, edgeY = std::fmod(cy + 4096.0f, (float)CS_FIELD) < 1.2f;
+            float h = hash2(x + 2, y + 7);
+            bool wood = t == 4 && hash2(x + 5, y + 3) < 0.8f;
+            bool hedge = !wood && (edgeX || edgeY) && hash2(x + 1, y + 9) < 0.55f && out < 34;
+            if (!wood && !hedge) continue;
+            if (!onScreen(a.cam, a.cam.toScreen(cx, cy), tm)) continue;
+            Color tint(0.8f + 0.3f * h, 0.88f + 0.2f * h, 0.78f);
+            bool cheap = a.cam.zoomAt(a.cam.toScreen(cx, cy)) < 0.35f;
+            if (wood) {
+                if (hash2(x + 3, y + 4) < 0.6f) drawPine(iso, cx, cy, h, tint, cheap);
+                else drawLeafTree(iso, x, y, cx, cy, h, tint, cheap);
+            } else if (h < 0.35f) drawLeafTree(iso, x, y, cx, cy, h, tint, cheap);
+            else {
+                drawBush(iso, x, y, cx, cy, tint);
+                drawBush(iso, x + 1, y, cx + (edgeX ? 0 : 0.9f), cy + (edgeX ? 0.9f : 0), tint);
+            }
+        }
+}
+
+// the dirt road: a soft-edged mud strip with darker wheel ruts, out to the horizon in the east
+static void drawRoad(App& a, Iso& iso) {
+    float x0 = FRONT_X - 1.5f, x1 = a.cam.persp ? MAP_W + (float)CS_R : (float)MAP_W;
+    float m = 80 * a.cam.zoom + 40;
+    auto band = [&](float xa, float xb, float o0, float o1, float al0, float al1, Color c, int tex) {
+        auto P = [&](float x, float o, float& ux, float& uy) {
+            float yc = Game::roadY(x), d = (Game::roadY(x + 0.05f) - Game::roadY(x - 0.05f)) / 0.1f;
+            float l = std::sqrt(1 + d * d), nx = -d / l, ny = 1 / l;
+            ux = x + nx * o; uy = yc + ny * o;
+        };
+        float ax0, ay0, ax1, ay1, bx0, by0, bx1, by1;
+        P(xa, o0, ax0, ay0); P(xa, o1, ax1, ay1); P(xb, o0, bx0, by0); P(xb, o1, bx1, by1);
+        float s = 0.3f;
+        float uv[8] = {ax0 * s, ay0 * s, bx0 * s, by0 * s, bx1 * s, by1 * s, ax1 * s, ay1 * s};
+        float fa = std::clamp((xa - x0) / 2.5f, 0.0f, 1.0f), fb = std::clamp((xb - x0) / 2.5f, 0.0f, 1.0f);
+        iso.b.quadT4(tex, a.cam.toScreen(ax0, ay0, 0.003f), a.cam.toScreen(bx0, by0, 0.003f), a.cam.toScreen(bx1, by1, 0.003f), a.cam.toScreen(ax1, ay1, 0.003f), uv,
+                     c.withA(al0 * fa), c.withA(al0 * fb), c.withA(al1 * fb), c.withA(al1 * fa));
+    };
+    for (float x = x0; x < x1; x += 0.5f) {
+        float st = x > MAP_W + 8 ? 2.0f : 0.5f;
+        if (st > 0.5f && std::fmod(x - x0, 2.0f) > 0.01f) continue;
+        if (!onScreen(a.cam, a.cam.toScreen(x, Game::roadY(x)), m)) continue;
+        float xb = x + st;
+        Color road(0.86f, 0.78f, 0.66f), rut(0.42f, 0.36f, 0.3f);
+        band(x, xb, -1.15f, -0.75f, 0, 0.85f, road, TX_MUD);
+        band(x, xb, -0.75f, 0.75f, 0.85f, 0.85f, road, TX_MUD);
+        band(x, xb, 0.75f, 1.15f, 0.85f, 0, road, TX_MUD);
+        if (x < MAP_W + 8)
+            for (int r = -1; r <= 1; r += 2) {
+                band(x, xb, r * 0.42f - 0.07f, r * 0.42f, 0, 0.55f, rut, TX_WHITE);
+                band(x, xb, r * 0.42f, r * 0.42f + 0.07f, 0.55f, 0, rut, TX_WHITE);
+            }
+    }
+}
+
+// translucent haze that fades the countryside into the horizon
+static void drawHaze(App& a, Iso& iso) {
+    if (!a.cam.persp) return;
+    float m = 140 * a.cam.zoom + 60;
+    auto alpha = [](float x, float y) {
+        float o = outsideMap(x, y);
+        float t = std::clamp((o - 4) / (CS_R - 16.0f), 0.0f, 1.0f);
+        return std::pow(t, 0.7f);
+    };
+    float uv[8] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    for (int y = -CS_R; y < MAP_H + CS_R; y += CS_CELL)
+        for (int x = -CS_R; x < MAP_W + CS_R; x += CS_CELL) {
+            if (x >= -4 && y >= -4 && x < MAP_W + 4 && y < MAP_H + 4) continue;
+            if (!onScreen(a.cam, a.cam.toScreen(x + 2.0f, y + 2.0f), m)) continue;
+            float x0 = (float)x, y0 = (float)y, x1 = x0 + CS_CELL, y1 = y0 + CS_CELL, z = 0.02f;
+            iso.b.quadT4(TX_WHITE, a.cam.toScreen(x0, y0, z), a.cam.toScreen(x1, y0, z), a.cam.toScreen(x1, y1, z), a.cam.toScreen(x0, y1, z), uv,
+                         HAZE.withA(alpha(x0, y0)), HAZE.withA(alpha(x1, y0)), HAZE.withA(alpha(x1, y1)), HAZE.withA(alpha(x0, y1)));
         }
 }
 
@@ -349,6 +555,157 @@ static void gableRoof(Iso& iso, float x0, float y0, float x1, float y1, float z,
         iso.face(g0, 3, wall, wallTex, g0);
         iso.face(g1, 3, wall, wallTex, g1);
     }
+}
+
+// ------------------------------------------------------------------ battlefield props and farms
+static void drawRuin(Iso& iso, const Ruin& r) {
+    Color brick(0.74f, 0.64f, 0.58f), soot(0.35f, 0.32f, 0.3f), plaster(0.85f, 0.82f, 0.74f);
+    float x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h, t = 0.12f, H = 1.05f;
+    iso.boxT(x0, y0, x1, y1, 0, 0.03f, soot, TX_CONCRETE, Color(0.5f, 0.46f, 0.42f), TX_CONCRETE);
+    int sd = r.seed * 31;
+    auto wall = [&](float ax, float ay, float bx, float by, int w) {
+        float len = std::hypot(bx - ax, by - ay);
+        int n = std::max(2, (int)std::round(len / 0.45f));
+        bool alongX = std::fabs(bx - ax) > std::fabs(by - ay);
+        for (int i = 0; i < n; i++) {
+            float u0 = (float)i / n, u1 = (float)(i + 1) / n;
+            float hh = hash2(sd + w * 17 + i, 5);
+            // a corner stands tallest; the middle of a wall is often blown out
+            float edge = std::min(u0, 1 - u1) * 2;
+            float hgt = H * std::clamp(1.05f - edge * 0.8f - hh * 0.6f, 0.06f, 1.0f);
+            if (hh > 0.85f) hgt = 0.05f;
+            float sx0 = ax + (bx - ax) * u0, sy0 = ay + (by - ay) * u0, sx1 = ax + (bx - ax) * u1, sy1 = ay + (by - ay) * u1;
+            float qx0 = std::min(sx0, sx1) - (alongX ? 0 : t * 0.5f), qx1 = std::max(sx0, sx1) + (alongX ? 0 : t * 0.5f);
+            float qy0 = std::min(sy0, sy1) - (alongX ? t * 0.5f : 0), qy1 = std::max(sy0, sy1) + (alongX ? t * 0.5f : 0);
+            iso.boxT(qx0, qy0, qx1, qy1, 0, hgt, hh < 0.3f ? plaster : brick, TX_BRICK, brick * 0.8f, TX_BRICK);
+        }
+    };
+    wall(x0, y0, x1, y0, 0); wall(x1, y0, x1, y1, 1); wall(x1, y1, x0, y1, 2); wall(x0, y1, x0, y0, 3);
+    Xf w0(0, 0, 0, 0);
+    for (int k = 0; k < 5; k++) { // rubble heaps inside and spilling out
+        float px = x0 + (0.15f + 0.7f * hash2(sd + k, 1)) * r.w, py = y0 + (0.15f + 0.7f * hash2(sd + k, 2)) * r.h;
+        if (k == 4) { px = (hash2(sd, 3) < 0.5f ? x0 - 0.15f : x1 + 0.15f); py = (y0 + y1) * 0.5f; }
+        float rr = 0.25f + 0.2f * hash2(sd + k, 3);
+        iso.dome(w0, px, py, 0, rr, rr * 0.85f, rr * 0.55f, 7, brick * 0.85f, TX_BRICK);
+    }
+    for (int k = 0; k < 3; k++) { // charred roof beams
+        float px = x0 + (0.2f + 0.6f * hash2(sd + k, 7)) * r.w;
+        float lean = hash2(sd + k, 8);
+        iso.rod(w0, {px, y0 + 0.1f, H * (0.4f + 0.5f * lean)}, {px + 0.3f * (lean - 0.5f), y1 - 0.3f, 0.05f}, 0.05f, Color(0.18f, 0.15f, 0.13f));
+    }
+}
+
+static void drawBattlefield(App& a, Iso& iso) {
+    Game& g = a.g;
+    Xf w0(0, 0, 0, 0);
+    float m = 200 * a.cam.zoom + 60;
+    for (auto& r : g.ruins)
+        if (onScreen(a.cam, a.cam.toScreen(r.x + r.w * 0.5f, r.y + r.h * 0.5f), m)) drawRuin(iso, r);
+    // barbed wire: stakes with strands strung between them, cut where marked
+    Color stake(0.3f, 0.24f, 0.18f), wire(0.22f, 0.21f, 0.2f);
+    for (size_t i = 0; i < g.wire.size(); i++) {
+        const WirePost& p = g.wire[i];
+        if (!onScreen(a.cam, a.cam.toScreen(p.x, p.y), 60 * a.cam.zoom + 20)) continue;
+        if (p.gap) continue;
+        float lean = (hash2((int)(p.y * 7), 3) - 0.5f) * 0.08f;
+        iso.cyl(w0, {p.x, p.y, 0}, {p.x + lean, p.y, 0.3f}, 0.02f, 0.018f, 4, stake, TX_PLANKS, false);
+        if (i + 1 < g.wire.size() && !g.wire[i + 1].gap) {
+            const WirePost& q = g.wire[i + 1];
+            for (int k = 0; k < 3; k++) {
+                float z = 0.08f + 0.09f * k;
+                iso.line3(p.x + lean * z / 0.3f, p.y, z, q.x, q.y, z - 0.02f, 0.025f, wire);
+            }
+            iso.line3(p.x, p.y, 0.27f, q.x, q.y, 0.04f, 0.02f, wire);
+            iso.line3(p.x, p.y, 0.04f, q.x, q.y, 0.27f, 0.02f, wire);
+        }
+    }
+    // Czech hedgehogs: three crossed steel girders
+    Color steel(0.36f, 0.35f, 0.34f);
+    for (auto& h : g.hedgehogs) {
+        if (!onScreen(a.cam, a.cam.toScreen(h.x, h.y), 60 * a.cam.zoom + 20)) continue;
+        Xf f(h.x, h.y, 0.2f, h.ang);
+        const float L = 0.32f;
+        P3 ax[3] = {{L, 0, 0.12f}, {-0.06f, L, 0.12f}, {-0.06f, -0.2f, -L}};
+        for (auto& v : ax) iso.rod(f, v * -1.0f + P3{0, 0, 0.0f}, v, 0.04f, steel);
+    }
+    // telegraph line along the road, some poles knocked down on the battlefield
+    float xEnd = a.cam.persp ? MAP_W + 60.0f : (float)MAP_W;
+    Color pole(0.38f, 0.3f, 0.22f);
+    float px = -1e9f, py = 0, pz = 0;
+    for (float x = FRONT_X + 1.0f; x < xEnd; x += 5.0f) {
+        float y = Game::roadY(x) + 1.7f;
+        bool down = x < MAP_W && hash2((int)x, 21) < 0.3f;
+        V2 sp = a.cam.toScreen(x, y, 0.5f);
+        bool vis = onScreen(a.cam, sp, 100 * a.cam.zoom + 40);
+        if (down) {
+            if (vis) iso.cyl(w0, {x, y, 0.04f}, {x + 0.7f, y + 0.85f, 0.06f}, 0.03f, 0.025f, 5, pole, TX_PLANKS);
+            px = -1e9f;
+            continue;
+        }
+        float top = 1.15f;
+        if (vis) {
+            iso.cyl(w0, {x, y, 0}, {x, y, top}, 0.035f, 0.028f, 5, pole, TX_PLANKS);
+            iso.rod(w0, {x, y - 0.22f, top - 0.1f}, {x, y + 0.22f, top - 0.1f}, 0.03f, pole);
+        }
+        if (px > -1e8f && (vis || onScreen(a.cam, a.cam.toScreen(px, py, 0.5f), 100 * a.cam.zoom + 40)))
+            for (int k = -1; k <= 1; k += 2) { // two wires sagging between the poles
+                float mx = (px + x) * 0.5f, my = (py + y) * 0.5f + k * 0.18f;
+                iso.line3(px, py + k * 0.18f, pz, mx, my, top - 0.22f, 0.012f, Color(0.15f, 0.15f, 0.15f));
+                iso.line3(mx, my, top - 0.22f, x, y + k * 0.18f, top - 0.1f, 0.012f, Color(0.15f, 0.15f, 0.15f));
+            }
+        px = x; py = y; pz = top - 0.1f;
+    }
+}
+
+static void drawFarms(App& a, Iso& iso) {
+    if (!a.cam.persp) return;
+    Xf w0(0, 0, 0, 0);
+    float m = 200 * a.cam.zoom + 60;
+    for (int fy = -4; fy <= (MAP_H + 64) / CS_FIELD; fy++)
+        for (int fx = -4; fx <= (MAP_W + 64) / CS_FIELD; fx++) {
+            float cx = fx * CS_FIELD + 8.0f, cy = fy * CS_FIELD + 8.0f;
+            float out = outsideMap(cx, cy);
+            if (out < 7 || out > 60) continue;
+            int t = fieldType(cx, cy);
+            if (t == 4 || (cx > -6 && cx < 8)) continue;
+            if (cx > FRONT_X - 2 && std::fabs(cy - Game::roadY(cx)) < 6) continue;
+            float h = hash2(fx * 5 + 1, fy * 3 + 2);
+            if (t == 1) { // haystacks dotted over a wheat field
+                for (int k = 0; k < 6; k++) {
+                    float hx = fx * CS_FIELD + 2 + 12 * hash2(fx + k, fy * 7), hy = fy * CS_FIELD + 2 + 12 * hash2(fx * 7, fy + k);
+                    if (!onScreen(a.cam, a.cam.toScreen(hx, hy), 40 * a.cam.zoom + 20)) continue;
+                    iso.cyl(w0, {hx, hy, 0}, {hx, hy, 0.25f}, 0.3f, 0.28f, 8, Color(0.95f, 0.82f, 0.5f), TX_CANVAS, false);
+                    iso.dome(w0, hx, hy, 0.25f, 0.28f, 0.28f, 0.3f, 8, Color(0.95f, 0.82f, 0.5f), TX_CANVAS);
+                }
+                continue;
+            }
+            if (h > 0.45f) continue;
+            if (!onScreen(a.cam, a.cam.toScreen(cx, cy), m)) continue;
+            // farmhouse, barn and a fenced yard
+            float hx0 = cx - 1.6f, hy0 = cy - 1.0f;
+            Color wallc = h < 0.2f ? Color(0.92f, 0.88f, 0.78f) : Color(0.86f, 0.74f, 0.64f);
+            iso.boxT(hx0, hy0, hx0 + 2.0f, hy0 + 1.3f, 0, 0.6f, wallc, h < 0.2f ? TX_CONCRETE : TX_BRICKWIN, wallc, TX_CONCRETE);
+            gableRoof(iso, hx0, hy0, hx0 + 2.0f, hy0 + 1.3f, 0.6f, 0.45f, false, Color(0.75f, 0.45f, 0.35f), TX_TILES, wallc, TX_CONCRETE);
+            iso.boxT(hx0 + 1.5f, hy0 + 0.2f, hx0 + 1.7f, hy0 + 0.4f, 0.6f, 1.15f, Color(0.7f, 0.5f, 0.42f), TX_BRICK, Color(0.3f, 0.3f, 0.3f), TX_WHITE);
+            float bx0 = cx + 0.8f, by0 = cy - 0.4f;
+            Color barn(0.62f, 0.46f, 0.34f);
+            iso.boxT(bx0, by0, bx0 + 1.6f, by0 + 2.4f, 0, 0.7f, barn, TX_PLANKS, barn, TX_PLANKS);
+            gableRoof(iso, bx0, by0, bx0 + 1.6f, by0 + 2.4f, 0.7f, 0.55f, true, Color(0.55f, 0.55f, 0.55f), TX_CORRUGATED, barn, TX_PLANKS);
+            Color fence(0.55f, 0.45f, 0.33f);
+            float fx0 = cx - 2.6f, fy0 = cy - 2.2f, fx1 = cx + 3.4f, fy1 = cy + 2.8f;
+            auto rail = [&](float ax, float ay, float bx, float by) {
+                float len = std::hypot(bx - ax, by - ay);
+                int n = (int)(len / 0.8f);
+                for (int i = 0; i <= n; i++) {
+                    float u = (float)i / n, x = ax + (bx - ax) * u, y = ay + (by - ay) * u;
+                    iso.cyl(w0, {x, y, 0}, {x, y, 0.22f}, 0.02f, 0.02f, 4, fence, TX_PLANKS, false);
+                }
+                iso.rod(w0, {ax, ay, 0.18f}, {bx, by, 0.18f}, 0.018f, fence);
+                iso.rod(w0, {ax, ay, 0.1f}, {bx, by, 0.1f}, 0.018f, fence);
+            };
+            rail(fx0, fy0, fx1, fy0); rail(fx1, fy0, fx1, fy1); rail(fx0, fy1, fx0 + 2.4f, fy1); rail(fx0, fy0, fx0, fy1);
+            drawLeafTree(iso, fx, fy, fx0 + 0.4f, fy1 - 0.5f, h + 0.4f, Color(0.95f, 1, 0.85f));
+        }
 }
 
 // factory hall roof of saw-teeth, glazing facing +y
@@ -637,25 +994,20 @@ static void drawUnit(App& a, Iso& iso, const Unit& u) {
     Faction f = u.team == 0 ? g.faction : g.enemyFaction;
     float hit = u.flash > 0 ? std::min(1.0f, u.flash / 0.15f) : 0.0f;
     if (u.kind == UK_INF) {
-        static const float fx[6] = {0.2f, -0.2f, 0.0f, -0.4f, 0.4f, -0.15f};
-        static const float fy[6] = {-0.26f, 0.26f, 0.0f, -0.32f, 0.32f, 0.5f};
         bool engaged = !u.moving && (u.target >= 0 || g.time - u.lastFired < 2.0f);
-        float face = u.moving ? u.facing : u.turret;
-        float ca = std::cos(u.facing), sa = std::sin(u.facing);
-        for (int i = 0; i < u.men; i++) {
-            float lx = fx[i % 6], ly = fy[i % 6];
-            float ox = u.x + lx * ca - ly * sa, oy = u.y + lx * sa + ly * ca;
-            bool tr = inTrench(g, ox, oy);
+        for (int i = 0; i < (int)u.troops.size(); i++) {
+            const Soldier& m = u.troops[i];
+            if (!onScreen(a.cam, a.cam.toScreen(m.x, m.y), 60 * a.cam.zoom + 20)) continue;
+            bool tr = inTrench(g, m.x, m.y);
             float z = tr ? -0.2f : 0.0f;
             int weapon = W_RIFLE, pose;
             bool special = i == 0 && (u.w1 == W_MG || u.w1 == W_ATRIFLE);
             if (special) weapon = u.w1;
-            if (u.moving) pose = SP_WALK;
+            if (m.moving) pose = SP_WALK;
             else if (special) pose = tr ? SP_AIM : SP_PRONE;
-            else if (engaged) pose = tr ? SP_AIM : (i % 2 ? SP_KNEEL : SP_AIM);
+            else if (engaged) pose = tr ? SP_AIM : ((i + u.id) % 3 == 0 ? SP_PRONE : (i % 2 ? SP_KNEEL : SP_AIM));
             else pose = SP_STAND;
-            if (special && tr) z = -0.2f;
-            drawSoldier(iso, ox, oy, z, face, f, pose, u.bob * 9 + i * 1.7f, weapon, hit);
+            drawSoldier(iso, m.x, m.y, z, m.facing, f, pose, m.phase, weapon, hit);
         }
         return;
     }
@@ -684,7 +1036,19 @@ static void drawUnit(App& a, Iso& iso, const Unit& u) {
 // rough muzzle position for flashes
 static P3 muzzleOf(const Unit& u) {
     float ca = std::cos(u.turret), sa = std::sin(u.turret);
-    if (u.kind == UK_INF) return {u.x + ca * 0.35f, u.y + sa * 0.35f, 0.3f};
+    if (u.kind == UK_INF) { // the man who fired last (same pick as Game::fire)
+        float x = u.x, y = u.y;
+        if (!u.troops.empty()) {
+            int n = (int)u.troops.size(), i = 0;
+            if (u.w1 != W_MG && u.w1 != W_ATRIFLE) {
+                unsigned h = (unsigned)(u.id * 374761393 + (int)(u.lastFired * 13) * 668265263 + 977);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                i = (int)((((h ^ (h >> 16)) & 0xffff) / 65535.0f) * n) % n;
+            }
+            x = u.troops[i].x; y = u.troops[i].y;
+        }
+        return {x + ca * 0.35f, y + sa * 0.35f, 0.3f};
+    }
     if (u.kind == UK_ATGUN) {
         float big = 0.75f + 0.1f * std::clamp(u.gunTier, 1, 5);
         float l = 0.04f + gunLength(std::clamp(u.gunTier, 1, 5)) + 0.03f;
@@ -704,8 +1068,13 @@ void drawWorld(App& a, Batch& b) {
     Iso iso{a.cam, b};
     g_glows.clear();
     // ---- opaque pass (any order; the depth buffer sorts it out)
+    if (a.cam.persp) {
+        b.mode(DM_2D);
+        drawSky(a, b);
+    }
     b.mode(DM_OPAQUE);
     drawGround(a, iso);
+    drawCountryside(a, iso);
     float bm = 300 * a.cam.zoom + 60;
     for (int i = 0; i < (int)g.buildings.size(); i++) {
         const Building& bd = g.buildings[i];
@@ -719,6 +1088,8 @@ void drawWorld(App& a, Batch& b) {
         else drawBuilding(a, iso, i);
     }
     drawVegetation(a, iso);
+    drawBattlefield(a, iso);
+    drawFarms(a, iso);
     drawTrainModel(iso, g.train);
     for (auto& w : g.wrecks) {
         if (!onScreen(a.cam, a.cam.toScreen(w.x, w.y), 160 * a.cam.zoom)) continue;
@@ -728,8 +1099,13 @@ void drawWorld(App& a, Batch& b) {
         else drawVehicleModel(iso, w.look, w.x, w.y, w.facing, w.turret, 0, fx);
     }
     for (auto& u : g.units) {
-        if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 160 * a.cam.zoom)) continue;
+        if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 160 * a.cam.zoom + (u.kind == UK_INF ? 80 : 0))) continue;
         drawUnit(a, iso, u);
+    }
+    for (auto& fl : g.fallen) { // the dead sink into the mud during their last 30 s
+        if (!onScreen(a.cam, a.cam.toScreen(fl.x, fl.y), 40 * a.cam.zoom + 10)) continue;
+        float z = (inTrench(g, fl.x, fl.y) ? -0.2f : 0.0f) - std::max(0.0f, fl.t - 120) / 30 * 0.12f;
+        drawSoldier(iso, fl.x, fl.y, z, fl.facing, fl.faction, SP_DEAD, 0, fl.weapon == W_MG || fl.weapon == W_ATRIFLE ? fl.weapon : W_RIFLE, 0);
     }
     // rally point flag
     {
@@ -742,6 +1118,17 @@ void drawWorld(App& a, Batch& b) {
     // selection rings
     for (auto& u : g.units) {
         if (!u.selected) continue;
+        if (u.kind == UK_INF && !u.troops.empty()) {
+            for (auto& m : u.troops) {
+                V2 p[10];
+                for (int i = 0; i < 10; i++) {
+                    float an = i * 2 * PI_F / 10;
+                    p[i] = a.cam.toScreen(m.x + std::cos(an) * 0.26f, m.y + std::sin(an) * 0.26f, 0.02f);
+                }
+                for (int i = 0; i < 10; i++) b.line(p[i], p[(i + 1) % 10], 1.5f, Color(1, 0.9f, 0.2f, 1));
+            }
+            continue;
+        }
         float r = u.kind == UK_VEHICLE ? 0.85f : (u.kind == UK_ATGUN ? 0.75f : 0.6f);
         V2 p[20];
         for (int i = 0; i < 20; i++) {
@@ -753,14 +1140,14 @@ void drawWorld(App& a, Batch& b) {
 
     // ---- translucent pass: decals, shadows, smoke, flashes, tracers, ghosts
     b.mode(DM_TRANSLUCENT);
+    drawRoad(a, iso);
+    drawHaze(a, iso);
     drawGroundDecals(a, iso);
     // soft contact shadows (sun from the upper left: shadows fall right and down the screen)
     for (auto& u : g.units) {
         if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 120 * a.cam.zoom)) continue;
         if (u.kind == UK_INF) {
-            float ca = std::cos(u.facing), sa = std::sin(u.facing);
-            (void)ca; (void)sa;
-            groundDecal(iso, TX_PUFF, u.x - 0.06f, u.y + 0.08f, 0.55f, 0.55f, 0, 0.004f, Color(0, 0, 0, 0.28f));
+            for (auto& m : u.troops) groundDecal(iso, TX_PUFF, m.x - 0.05f, m.y + 0.06f, 0.3f, 0.3f, 0, 0.004f, Color(0, 0, 0, 0.3f));
         } else {
             float len = u.kind == UK_VEHICLE ? u.look.len : 1.0f, wid = u.kind == UK_VEHICLE ? u.look.wid : 0.7f;
             groundDecal(iso, TX_PUFF, u.x - 0.12f, u.y + 0.16f, len * 0.75f, wid * 0.85f, u.facing, 0.004f, Color(0, 0, 0, 0.45f));
@@ -789,7 +1176,7 @@ void drawWorld(App& a, Batch& b) {
         std::sort(order.begin(), order.end(), [&](int p, int q) {
             const Puff& A = g.puffs[p];
             const Puff& B = g.puffs[q];
-            return A.x + A.y + A.z < B.x + B.y + B.z;
+            return a.cam.nearness(A.x, A.y, A.z) < a.cam.nearness(B.x, B.y, B.z);
         });
         for (int i : order) {
             const Puff& p = g.puffs[i];

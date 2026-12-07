@@ -1,5 +1,6 @@
 // World state and simulation.
 #pragma once
+#include <cmath>
 #include <deque>
 #include <random>
 #include <string>
@@ -7,7 +8,7 @@
 
 #include "defs.h"
 
-constexpr int MAP_W = 80;
+constexpr int MAP_W = 112;
 constexpr int MAP_H = 52;
 constexpr int RAIL_X = 0;        // rail occupies columns 0..1
 constexpr int FRONT_X = 48;      // x >= FRONT_X is the battlefield
@@ -60,6 +61,26 @@ struct Building {
 };
 
 enum UKind { UK_INF, UK_VEHICLE, UK_ATGUN };
+
+// one man of an infantry squad (visual: the squad is simulated as a whole, its men spread out around it)
+struct Soldier {
+    float x = 0, y = 0, facing = 0, phase = 0;
+    bool moving = false;
+};
+// a dead soldier left on the field (fades after a while)
+struct Fallen {
+    float x, y, facing, t;
+    int faction, weapon;
+};
+
+// battlefield props (visual only): ruined houses, barbed wire, anti-tank obstacles
+struct Ruin { float x, y, w, h; int seed; };
+struct WirePost { float x, y; bool gap; };
+struct Hedgehog { float x, y, ang; };
+
+// decor codes (Game::decor): 0 none, 1 crater, 2 bush, 3 scorch, 4 tree, 5 pine,
+// 6 rock, 7 shattered tree, 9 ruin, 10 hedgerow, 12 road
+enum { DC_ROCK = 6, DC_STUMP = 7, DC_RUIN = 9, DC_HEDGE = 10, DC_ROAD = 12 };
 
 struct Unit {
     int id = 0;
@@ -115,6 +136,7 @@ struct Unit {
     float reloadK = 1, accK = 1, scanK = 1;
     float cover = 0;       // AT guns: share of the crew behind the shield
     int cargo = 0;         // infantry riding inside, dismount at the rally point
+    std::vector<Soldier> troops; // infantry: the men, each walking to his place in the formation
 };
 
 struct Tracer { float x0, y0, x1, y1, t, big; float z0 = 0.45f, z1 = 0.2f; };
@@ -206,6 +228,12 @@ struct Game {
     std::vector<uint8_t> decor; // per-tile ground decoration
     std::vector<Puff> puffs;
     std::vector<Wreck> wrecks;
+    std::vector<Fallen> fallen;
+    std::vector<Ruin> ruins;
+    std::vector<WirePost> wire;
+    std::vector<Hedgehog> hedgehogs;
+    // the dirt road that winds across the battlefield from the east (centre line, tiles)
+    static float roadY(float x) { return MAP_H * 0.5f + 5.5f * std::sin(x * 0.071f + 0.6f) + 2.5f * std::sin(x * 0.19f + 2.0f); }
     std::minstd_rand vrng{777}; // visuals only, keeps the simulation RNG untouched
     void emitPuff(float x, float y, float z, float size, float life, Color c, float vz = 0.35f, float spread = 0.15f);
     void updateVisuals(float dt);
@@ -263,6 +291,10 @@ struct Game {
     void fire(Unit& u, WeaponId w, Unit* tgt, int bIdx);
     void damageUnit(Unit& t, const Unit& src, WeaponId w);
     void killUnit(Unit& t, const std::string& why);
+    void updateTroops(float dt);
+    void genBattlefield();
+    bool splitSquad(int unitIndex);          // half the men form a new squad beside it
+    bool mergeSquads(std::vector<int> idx);  // selected rifle squads become one (up to 10 men)
     void crewCasualty(Unit& t, int partIdx);
     void refreshCrew(Unit& t);
     void onWaveCleared(int n);

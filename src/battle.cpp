@@ -16,6 +16,11 @@ static float rotateToward(float a, float target, float maxStep) {
     if (std::fabs(d) <= maxStep) return target;
     return a + (d > 0 ? maxStep : -maxStep);
 }
+static float hash01(int a, int b) {
+    unsigned h = (unsigned)(a * 374761393 + b * 668265263 + 977);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return ((h ^ (h >> 16)) & 0xffff) / 65535.0f;
+}
 static bool inTrench(const Game& g, float x, float y) {
     int i = g.at((int)x, (int)y);
     return i >= 0 && g.buildings[i].type == B_TRENCH;
@@ -42,8 +47,11 @@ Unit& Game::spawnPlayerInfantry(int what) {
     u.x = HQ_X + 3.6f;
     u.y = HQ_Y + 1.5f + frand(rng, -1, 1);
     u.hasMove = true;
-    u.mx = rallyX + frand(rng, -1.5f, 1.5f);
-    u.my = rallyY + frand(rng, -2.5f, 2.5f);
+    // each squad gets its own place around the rally point (5 abreast, rows behind), so they don't bunch up
+    int k = 0;
+    for (auto& o : units) if (o.alive && o.team == 0 && o.kind == UK_INF) k++;
+    u.mx = std::clamp(rallyX - (k / 5 % 4) * 2.0f + frand(rng, -0.4f, 0.4f), 0.5f, MAP_W - 0.5f);
+    u.my = std::clamp(rallyY + (k % 5 - 2) * 3.4f + frand(rng, -0.5f, 0.5f), 0.5f, MAP_H - 0.5f);
     units.push_back(u);
     return units.back();
 }
@@ -194,6 +202,11 @@ void Game::killUnit(Unit& t, const std::string& why) {
     if (!t.alive) return;
     t.hp = 0;
     t.alive = false;
+    if (t.kind == UK_INF) {
+        int fac = t.team == 0 ? faction : enemyFaction;
+        for (auto& m : t.troops) fallen.push_back({m.x, m.y, m.facing + hash01(t.id, (int)fallen.size()) * 2 - 1, 0, fac, t.w1});
+        t.troops.clear();
+    }
     if (t.kind != UK_INF) wrecks.push_back({t.look, t.x, t.y, t.facing, t.turret, 0});
     if (t.kind == UK_VEHICLE) {
         bool ammo = why.find("mmo") != std::string::npos;
@@ -471,7 +484,12 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
     bool big = w >= W_GUN1;
     float mz = u.kind == UK_INF ? 0.25f : (u.kind == UK_ATGUN ? 0.3f : 0.5f);
     float ml = u.kind == UK_INF ? 0.3f : (u.kind == UK_ATGUN ? 0.7f : 0.55f + 0.12f * u.gunTier);
-    float mx = u.x + std::cos(u.turret) * ml, my = u.y + std::sin(u.turret) * ml;
+    float ox = u.x, oy = u.y;
+    if (u.kind == UK_INF && !u.troops.empty()) { // the shot comes from one of the men (the gunner fires the team weapon)
+        int i = (w == W_MG || w == W_ATRIFLE) ? 0 : (int)(hash01(u.id, (int)(time * 13)) * u.troops.size()) % (int)u.troops.size();
+        ox = u.troops[i].x; oy = u.troops[i].y;
+    }
+    float mx = ox + std::cos(u.turret) * ml, my = oy + std::sin(u.turret) * ml;
     Tracer tr{mx, my, ex, ey, big ? 0.18f : 0.08f, big ? 1.0f : (w == W_ATRIFLE ? 0.5f : 0.0f)};
     tr.z0 = mz; tr.z1 = hit && tgt ? (tgt->kind == UK_VEHICLE ? 0.35f : 0.15f) : 0.05f;
     tracers.push_back(tr);
@@ -726,4 +744,142 @@ void Game::updateBattle(float dt) {
         }
     }
     units.erase(std::remove_if(units.begin(), units.end(), [](const Unit& u) { return !u.alive; }), units.end());
+}
+
+// ------------------------------------------------------------------ squads as individual men
+// place of man i in his squad's formation (local frame: x forward, y left): a shallow wedge, about a tile apart
+static void troopSlot(const Unit& u, int i, float& lx, float& ly) {
+    float sp = u.w1 == W_RIFLE ? 1.0f : 0.75f;
+    int k = (i + 1) / 2 * (i % 2 ? 1 : -1); // 0, +1, -1, +2, -2 ...
+    ly = k * sp + (hash01(u.id, i * 3) - 0.5f) * 0.3f;
+    lx = -std::fabs((float)k) * sp * 0.35f + (hash01(u.id, i * 3 + 1) - 0.5f) * 0.4f;
+    if (i > 0 && (u.w1 == W_MG || u.w1 == W_ATRIFLE)) lx -= 0.3f; // the crew lies just behind the gunner
+}
+
+void Game::updateTroops(float dt) {
+    for (auto& f : fallen) f.t += dt;
+    fallen.erase(std::remove_if(fallen.begin(), fallen.end(), [](const Fallen& f) { return f.t > 150; }), fallen.end());
+    if (fallen.size() > 400) fallen.erase(fallen.begin(), fallen.begin() + (fallen.size() - 400));
+    std::vector<Soldier*> all;
+    for (auto& u : units) {
+        if (!u.alive || u.kind != UK_INF) continue;
+        int fac = u.team == 0 ? faction : enemyFaction;
+        // casualties: a man falls where he stands; reinforcements appear at the squad
+        while ((int)u.troops.size() > u.men && !u.troops.empty()) {
+            int i = u.troops.size() > 1 ? 1 + (int)(hash01(u.id, u.men * 7 + 1) * (u.troops.size() - 1)) % (int)(u.troops.size() - 1) : 0;
+            const Soldier& m = u.troops[i];
+            fallen.push_back({m.x, m.y, m.facing + hash01(u.id, u.men) * 2 - 1, 0, fac, i == 0 ? u.w1 : W_RIFLE});
+            u.troops.erase(u.troops.begin() + i);
+        }
+        while ((int)u.troops.size() < u.men) {
+            Soldier m;
+            int i = (int)u.troops.size();
+            float lx, ly;
+            troopSlot(u, i, lx, ly);
+            float ca = std::cos(u.facing), sa = std::sin(u.facing);
+            m.x = u.x + lx * ca - ly * sa; m.y = u.y + lx * sa + ly * ca;
+            m.facing = u.facing;
+            m.moving = u.moving;
+            m.phase = hash01(u.id, i) * 6;
+            u.troops.push_back(m);
+        }
+        bool trench = inTrench(*this, u.x, u.y);
+        bool engaged = u.target >= 0 || time - u.lastFired < 2.0f;
+        float ca = std::cos(u.facing), sa = std::sin(u.facing);
+        for (int i = 0; i < (int)u.troops.size(); i++) {
+            Soldier& m = u.troops[i];
+            float lx, ly;
+            troopSlot(u, i, lx, ly);
+            float sx = lx * ca - ly * sa, sy = lx * sa + ly * ca;
+            if (trench) { // dug in: everyone finds a spot inside the trench
+                float t = 1;
+                while (t > 0 && !inTrench(*this, u.x + sx * t, u.y + sy * t)) t -= 0.2f;
+                sx *= std::max(0.0f, t); sy *= std::max(0.0f, t);
+            }
+            float tx = std::clamp(u.x + sx, 0.2f, MAP_W - 0.2f), ty = std::clamp(u.y + sy, 0.2f, MAP_H - 0.2f);
+            float dx = tx - m.x, dy = ty - m.y, d = std::sqrt(dx * dx + dy * dy);
+            if (d > 8) { m.x = tx; m.y = ty; d = 0; } // dismounted or teleported
+            float run = u.speed * (d > 1.2f ? 1.9f : 1.3f);
+            if (d > 0.12f) {
+                float st = std::min(d, run * dt);
+                m.x += dx / d * st; m.y += dy / d * st;
+                m.facing = std::atan2(dy, dx);
+                m.phase += st * 9;
+                m.moving = true;
+            } else {
+                m.moving = u.moving && d > 0.03f;
+                float want = engaged ? u.turret : u.facing;
+                m.facing = rotateToward(m.facing, want, 4 * dt);
+                if (u.moving) m.phase += u.speed * dt * 9;
+            }
+            all.push_back(&m);
+        }
+    }
+    // men keep a little apart, also from other squads
+    for (size_t i = 0; i < all.size(); i++)
+        for (size_t j = i + 1; j < all.size(); j++) {
+            float dx = all[j]->x - all[i]->x, dy = all[j]->y - all[i]->y, d2 = dx * dx + dy * dy;
+            const float r = 0.42f;
+            if (d2 < r * r && d2 > 1e-8f) {
+                float d = std::sqrt(d2), push = (r - d) * 0.5f * std::min(1.0f, dt * 8);
+                all[i]->x -= dx / d * push; all[i]->y -= dy / d * push;
+                all[j]->x += dx / d * push; all[j]->y += dy / d * push;
+            }
+        }
+}
+
+bool Game::splitSquad(int ui) {
+    if (ui < 0 || ui >= (int)units.size()) return false;
+    Unit& u = units[ui];
+    if (!u.alive || u.kind != UK_INF || u.team != 0 || u.w1 != W_RIFLE || u.men < 2) return false;
+    int k = u.men / 2;
+    float per = u.maxHp / std::max(1, u.maxMen);
+    Unit n = u;
+    n.id = nextUnitId++;
+    n.men = n.maxMen = k;
+    n.hp = n.maxHp = k * per;
+    n.troops.assign(u.troops.end() - std::min<int>(k, (int)u.troops.size()), u.troops.end());
+    u.troops.resize(u.troops.size() - n.troops.size());
+    u.hp = std::max(per * 0.5f, u.hp - k * per);
+    u.maxHp -= k * per;
+    u.maxMen -= k;
+    u.men = std::max(1, (int)std::ceil(u.hp / per - 0.001f));
+    // the new squad steps off to the flank
+    float ca = std::cos(u.facing), sa = std::sin(u.facing);
+    float side = u.men * 0.5f + k * 0.5f + 0.6f;
+    n.hasMove = true;
+    n.mx = std::clamp(u.x - sa * side, 0.5f, MAP_W - 0.5f);
+    n.my = std::clamp(u.y + ca * side, 0.5f, MAP_H - 0.5f);
+    n.hasPost = false;
+    n.selected = false;
+    n.target = -1;
+    if (n.name.find("(2)") == std::string::npos) n.name += " (2)";
+    units.push_back(n);
+    return true;
+}
+
+bool Game::mergeSquads(std::vector<int> idx) {
+    std::vector<int> ok;
+    for (int i : idx)
+        if (i >= 0 && i < (int)units.size() && units[i].alive && units[i].team == 0 && units[i].kind == UK_INF && units[i].w1 == W_RIFLE) ok.push_back(i);
+    if (ok.size() < 2) return false;
+    Unit& a = units[ok[0]];
+    bool merged = false;
+    for (size_t j = 1; j < ok.size(); j++) {
+        Unit& b = units[ok[j]];
+        if (a.maxMen + b.maxMen > 10) continue;
+        a.men += b.men; a.maxMen += b.maxMen;
+        a.hp += b.hp; a.maxHp += b.maxHp;
+        for (auto& m : b.troops) a.troops.push_back(m);
+        b.troops.clear();
+        b.alive = false; // removed at the end of the next battle update
+        b.men = 0;
+        b.selected = false;
+        merged = true;
+    }
+    if (merged) {
+        auto p = a.name.find(" (2)");
+        if (p != std::string::npos) a.name.erase(p);
+    }
+    return merged;
 }

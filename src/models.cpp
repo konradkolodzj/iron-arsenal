@@ -810,6 +810,22 @@ void drawSoldier(Iso& iso, float x, float y, float z, float facing, int faction,
             }
             gunA = P(0.12f, -0.05f, 0.22f); gunB = P(weapon == W_ATRIFLE ? 2.0f : 1.3f, -0.05f, 0.26f);
             break;
+        case SP_DEAD: { // lying on his back, limbs sprawled, the rifle dropped beside him
+            horizontalBody = true;
+            pelvis = P(-0.45f, 0, 0.1f); chest = P(0.05f, 0, 0.12f); neck = P(0.15f, 0, 0.12f); head = P(0.28f, 0.05f, 0.12f);
+            for (int s = 0; s < 2; s++) {
+                float sg = s == 0 ? 1.0f : -1.0f;
+                hip[s] = P(-0.45f, sg * 0.1f, 0.1f);
+                knee[s] = P(-0.9f, sg * (s ? 0.3f : 0.15f), s ? 0.08f : 0.25f);
+                ank[s] = P(-1.35f, sg * (s ? 0.42f : 0.2f), 0.06f);
+                toe[s] = ank[s] + P(0.02f, 0, 0.13f);
+                sh[s] = P(0.05f, sg * 0.2f, 0.12f);
+            }
+            el[0] = P(0.18f, 0.5f, 0.06f); hand[0] = P(0.42f, 0.66f, 0.05f);
+            el[1] = P(-0.18f, -0.42f, 0.06f); hand[1] = P(-0.42f, -0.5f, 0.05f);
+            gunA = P(0.15f, 0.8f, 0.04f); gunB = P(-0.95f, 0.95f, 0.04f);
+            break;
+        }
         default: // SP_SEATED (z = seat height)
             pelvis = P(0, 0, 0.08f); chest = P(0.02f, 0, 0.56f); neck = P(0.03f, 0, 0.64f); head = P(0.04f, 0, 0.77f);
             for (int s = 0; s < 2; s++) {

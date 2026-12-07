@@ -203,6 +203,32 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     for (int i = 0; i < 240 && g.wavesSurvived < 1; i++) sim(a, win, batch, 1);
     LOGF("== wave 1 done=%d at t=%.0f, money %d, gameOver=%d\n", g.wavesSurvived >= 1, g.time, g.money, g.gameOver);
     dumpUnits(g);
+    {   // squads are individual men: split one, check the halves, merge them back
+        int si = -1;
+        for (int i = 0; i < (int)g.units.size(); i++)
+            if (g.units[i].team == 0 && g.units[i].kind == UK_INF && g.units[i].w1 == W_RIFLE && g.units[i].men >= 4) { si = i; break; }
+        if (si >= 0) {
+            int id = g.units[si].id, men = g.units[si].men, troops = (int)g.units[si].troops.size();
+            bool ok = g.splitSquad(si);
+            Unit& a0 = g.units[si]; Unit& b0 = g.units.back();
+            LOGF("== split squad %d (%d men, %d drawn): ok=%d -> %d + %d men, troops %d + %d, hp %.0f/%.0f + %.0f/%.0f\n", id, men, troops, ok,
+                 a0.men, b0.men, (int)a0.troops.size(), (int)b0.troops.size(), a0.hp, a0.maxHp, b0.hp, b0.maxHp);
+            sim(a, win, batch, 6);
+            for (auto& u : g.units) u.selected = false;
+            int ia = -1, ib = (int)g.units.size() - 1;
+            for (int i = 0; i < (int)g.units.size(); i++) if (g.units[i].id == id) ia = i;
+            g.units[ia].selected = g.units[ib].selected = true;
+            a.cam.zoom = 2.2f;
+            a.cam.centerOn(g.units[ia].x, g.units[ia].y);
+            shot(a, win, batch, dir, "04b_split.png");
+            float spread = 0;
+            for (auto& m : g.units[ia].troops) spread = std::max(spread, std::hypot(m.x - g.units[ia].x, m.y - g.units[ia].y));
+            bool merged = g.mergeSquads({ia, ib});
+            sim(a, win, batch, 1);
+            for (auto& u : g.units) if (u.id == id) LOGF("== merged=%d: %d/%d men, %d troops, max spread %.2f tiles, fallen so far %d\n", merged, u.men, u.maxMen, (int)u.troops.size(), spread, (int)g.fallen.size());
+            for (auto& u : g.units) u.selected = false;
+        }
+    }
 
     // 4. armour battle: unlock everything, field AT guns + a tank against armour
     LOGF("== armour test\n");
@@ -223,6 +249,22 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     a.cam.centerOn(60, 25);
     for (auto& u : g.units) if (u.team == 0 && u.kind == UK_VEHICLE) { u.selected = true; break; }
     shot(a, win, batch, dir, "05_armour.png");
+    {   // camera angles: low over the battlefield, from the enemy side, near top-down
+        struct CV { float yaw, pitch, zoom, x, y; const char* name; };
+        CV views[] = {{0.785f, 0.40f, 0.55f, 66, 26, "05c_cam_low.png"},
+                      {3.6f, 0.55f, 0.45f, 60, 26, "05d_cam_from_east.png"},
+                      {1.9f, 1.40f, 0.5f, 70, 26, "05e_cam_top.png"},
+                      {0.785f, 0.72f, 0.28f, 56, 26, "05f_cam_far.png"},
+                      {0.6f, 0.62f, 1.3f, FRONT_X + 24.0f, Game::roadY(FRONT_X + 24.0f), "05g_village.png"},
+                      {0.4f, 0.55f, 1.8f, FRONT_X + 12.0f, 18, "05h_wire.png"},
+                      {2.2f, 0.5f, 0.9f, -14, 10, "05i_farm.png"}};
+        for (auto& v : views) {
+            a.cam.yaw = v.yaw; a.cam.pitch = v.pitch; a.cam.zoom = v.zoom;
+            a.cam.centerOn(v.x, v.y);
+            shot(a, win, batch, dir, v.name);
+        }
+        a.cam.yaw = 0.7853982f; a.cam.pitch = 0.72f;
+    }
     dumpUnits(g);
     for (int i = 0; i < 90; i++) {
         sim(a, win, batch, 1);
@@ -750,6 +792,7 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
         u.x = 67; u.y = 36; u.facing = u.turret = 0.35f; u.hasMove = false; u.lastFired = 99.5f; u.team = 1;
     }
     g.faction = F_GERMANY;
+    g.updateTroops(0); // place every man of every squad
     struct View { const char* name; float x, y, zoom; };
     View views[] = {{"g1_soviet.png", 60.5f, 20, 2.6f}, {"g2_german.png", 60.5f, 24, 2.6f}, {"g3_guns.png", 60.5f, 28, 2.6f},
                     {"g4_mixed.png", 62, 32, 2.4f}, {"g5_infantry.png", 61, 36, 4.0f}, {"g6_closeup.png", 63, 24, 4.0f}};
