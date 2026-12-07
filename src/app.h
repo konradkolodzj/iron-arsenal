@@ -79,4 +79,12 @@ void drawUI(App& a);
 void drawMenu(App& a);
 Color factionColor(Faction f, bool infantry);
 void designWindow(App& a);  // the Design Bureau (designer.cpp)
+// what the Design Bureau shows, for the automatic tests: its handles on screen, the selected plate, a refused edit
+struct DesignerProbe { int kind, body, prof, idx; bool mirror; int view; float x, y; };
+extern std::vector<DesignerProbe> g_designerProbe;
+extern std::string g_designerMsg;
+extern int g_designerSel[3];
+// mouse input made up by the automatic tests (fed to ImGui after the real input)
+struct FakeMouse { bool on = false; float x = 0, y = 0; bool down[3] = {false, false, false}; float wheel = 0; };
+extern FakeMouse g_fakeMouse;
 void drawDesignPreview3D(App& a, Batch& b, const Design& d, float x, float y, float w, float h, float spin);

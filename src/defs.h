@@ -2,6 +2,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -130,6 +131,15 @@ struct Plate {
     float a = 0; // slope from vertical, degrees
 };
 float losThickness(Plate p);   // t / cos(a): line-of-sight thickness for a level shot from straight ahead
+// one flat armour plate of a designed vehicle, as the shells see it
+struct ArmorFace {
+    float nx = 0, ny = 0, nz = 0; // outward normal (hull frame; turret plates in the turret frame)
+    float area = 0;               // m^2
+    float t = 0;                  // mm (cast steel already discounted)
+    bool turret = false;
+    bool low = false;             // lower side plate behind the running gear
+    std::vector<float> tri;       // triangles, 9 floats each (metres; turret: x/y from the ring centre, z from the ground)
+};
 struct ArmorSet {
     Plate hf, hs, hr;     // upper hull: front (glacis), side, rear
     Plate hfl, hsl, hrl;  // lower hull: front, side (behind the running gear), rear
@@ -139,6 +149,10 @@ struct ArmorSet {
     // projected areas (m^2) of [upper hull, lower hull, turret] seen from the front, the side and the rear:
     // a shot lands on each part in proportion to the area it presents
     float aF[3] = {1, 1, 1}, aS[3] = {1, 1, 1}, aR[3] = {1, 1, 1};
+    // designed vehicles: every plate on its own (shells pick one by the area it shows them)
+    std::shared_ptr<const std::vector<ArmorFace>> faces;
+    float wheelCover = 0;  // share of the lower side hidden behind road wheels
+    float wheelArmor = 0;  // extra mm a road wheel adds in front of the lower side
 };
 
 // what a vehicle looks like (drives the 3D model)
@@ -146,6 +160,7 @@ enum LookKind { LK_TANK, LK_HALFTRACK, LK_ARMCAR, LK_ATGUN };
 enum WheelStyle { WS_BOGIE, WS_CHRISTIE, WS_TORSION, WS_INTERLEAVED };
 enum TurretShape { TS_NONE, TS_ROUND_SMALL, TS_BOX, TS_HEX_CAST, TS_ROUND_CAST, TS_BIG_BOX, TS_OPEN, TS_BP_WELDED, TS_BP_CAST };
 enum Paint { PT_GREY, PT_DUNKELGELB, PT_GREEN };
+struct BodyMesh; // triangles of a designed hull and turret (blueprint.cpp)
 struct Look {
     int kind = LK_TANK;
     float len = 1.2f, wid = 0.7f; // hull (tiles)
@@ -184,6 +199,11 @@ struct Look {
     int nSeats = 0;               // people drawn in open vehicles and around AT guns
     float seat[12][3] = {};       // hull frame, z = bottom of the seat box
     int seatType[12] = {};
+    // free-form hull and turret from the designer (shared: every tank of a design uses the same mesh)
+    std::shared_ptr<const BodyMesh> mesh;
+    int nwx = 0;                  // road wheels at chosen places (tiles along the hull); 0 = evenly spaced
+    float wx[16] = {};
+    int rollers = 3;              // return rollers per side
 };
 
 // ---------------------------------------------------------------- blueprints (the vehicle designer)
@@ -224,6 +244,16 @@ struct Part {
     float x = 0, y = 0, z = 0; // centre x / y, bottom z
 };
 
+// Free-form armour: a hull or turret is the solid inside its side outline (seen from the right: u = x forward,
+// v = z up; a closed polygon with any number of corners) and within its half cross-section (u = y out from the
+// centre line, v = z up; corners from the bottom to the top, mirrored on the other side). Each corner carries the
+// thickness of the plate that runs from it to the next corner, so every facet is its own plate.
+struct BPt { float u = 0, v = 0, t = 10; };
+struct Body {
+    std::vector<BPt> side;  // closed outline, counter-clockwise
+    std::vector<BPt> cross; // v never decreases; the first / last corner sit at the outline's bottom / top
+};
+
 enum TurretBP { TB_NONE, TB_WELDED, TB_CAST }; // TB_NONE: casemate (or an open gun mount on an open-top hull)
 const char* turretBPName(int t);
 
@@ -242,7 +272,13 @@ struct Blueprint {
     float aTF = 10, aTS = 18, aTR = 10;
     float thick[PL_COUNT] = {30, 25, 15, 15, 15, 10, 10, 6, 30, 15, 15, 8}; // mm
     std::vector<Part> parts;
+    // the real shape (the numbers above only seed it: see shapeFromParams)
+    Body hull, tur;            // hull in the hull frame; turret from its ring centre and its base
+    float trackH = 1.05f;      // top of the track run above the ground (m)
+    float gunZ = -1;           // gun trunnion height (turret: above the turret base; casemate: above the ground); < 0 = automatic
 };
+// (re)build the hull and turret outlines from the simple numbers (len, wid, slopes, thick[] ...)
+void shapeFromParams(Blueprint& b, float trackW);
 
 struct EngineOpt { const char* name; float hp, mass, sx, sy, sz; int engines; int tech; }; // tech 0 none, 1 medium, 2 heavy
 extern const EngineOpt ENGINES[4];
@@ -257,6 +293,9 @@ struct Design {
     // running gear and power (tanks; half-tracks use the engine only)
     int tracks = TR_STANDARD;
     int roadWheels = 5;   // per side
+    int wheelStyle = WS_TORSION; // the wheels themselves, whatever springs them
+    std::vector<float> wheelX;   // road wheel centres along the hull (m); empty = evenly spaced
+    int rollers = 3;      // return rollers per side
     int susp = SU_LEAF;
     int engine = 0;
     Blueprint bp;
@@ -269,28 +308,74 @@ struct Design {
     bool splitTrail = false;
 };
 
+// outline maths (blueprint.cpp)
+float outlineArea(const std::vector<BPt>& p);                   // signed, > 0 counter-clockwise
+bool outlineSimple(const std::vector<BPt>& p);                  // closed, no crossing or touching edges
+bool inOutline(const std::vector<BPt>& p, float u, float v);
+void outlineSpans(const std::vector<BPt>& p, float v, std::vector<float>& us); // where the line v crosses it
+float outlineTop(const std::vector<BPt>& p, float u);           // highest v of the outline at u (-1e9 if none)
+float crossHalfW(const std::vector<BPt>& c, float v, int side); // side -1 just below v, +1 just above, 0 the wider
+void fixBody(Body& b);                                          // counter-clockwise, cross-section in step with the outline
+void outlineBounds(const std::vector<BPt>& p, float& u0, float& u1, float& v0, float& v1);
+
 // derived hull / turret geometry (metres)
 struct HullShape {
-    float trackW = 0.4f, W = 2.4f;     // track width, overall width (superstructure over the tracks)
-    float zB = 0, zF = 0, zR = 0;      // belly, fender line, roof
-    float xN = 0, xT = 0;              // nose / tail at the fender line
-    float xRF = 0, xRR = 0, xBF = 0, xBR = 0; // roof front / rear, belly front / rear
-    float wRoof = 1;                   // roof width
-    float tanS = 0;                    // tan of the side slope
+    Body hull, tur;                    // the outlines (turret: from the ring centre and the turret base)
+    float trackW = 0.4f, W = 2.4f;     // track width, overall width
+    float trackIn = 0.8f;              // inner edge of the tracks (y)
+    float zB = 0, zF = 0, zR = 0;      // belly, top of the track run, highest point of the hull
+    float x0 = 0, x1 = 0;              // hull rear / front extremes
+    float xN = 0, xT = 0;              // front / rear end of the track run
     bool turret = false;
     bool cast = false;                 // rounded cast turret
-    float tx = 0, tx0 = 0, tx1 = 0;    // turret centre, base rear / front
-    float tw = 0, tH = 0, tz1 = 0;     // turret base half width, height, top
-    float tanTF = 0, tanTS = 0, tanTR = 0; // turret plate slopes
+    bool openTop = false;
+    float tx = 0, tz0 = 0;             // turret ring centre along the hull, turret base height
+    float tx0 = 0, tx1 = 0;            // turret rear / front extremes (hull frame)
+    float tw = 0, tH = 0, tz1 = 0;     // turret widest half width, height, top
     float ring = 0;                    // turret ring diameter
     float frontAt(float z) const;      // hull front x at height z
     float rearAt(float z) const;
     float halfWAt(float z) const;      // hull half width at height z
+    float topAt(float x) const;        // hull top at x
+    float tFrontAt(float h) const;     // turret front x (from the ring centre) at h above its base
+    float tRearAt(float h) const;
+    float tHalfWAt(float h) const;
     bool inHull(float x, float y, float z) const;
     bool inTurret(float x, float y, float z) const;
 };
 HullShape hullShape(const Design& d);
-HullShape shapeFromBlueprint(const Blueprint& bp, float trackW);
+
+// every plate of a body, with its 3D shape
+struct PlateGeo {
+    int prof = 0, idx = 0;       // 0 side outline edge, 1 cross-section segment (one on each side)
+    float t = 0;                 // mm
+    float nx = 0, ny = 0, nz = 0; // outward normal (cross-section plates: the +y one)
+    float area = 0;              // m^2 (cross-section plates: one side)
+    float slope = 0;             // deg from vertical (0 upright, 90 flat)
+    float cz = 0;                // centre height
+    bool open = false;           // open-top roof: not there
+    std::vector<float> tri;      // triangles, 9 floats each (cross-section plates: the +y one; mirror y for the other)
+};
+void bodyPlates(const Body& b, bool openTop, float topV, std::vector<PlateGeo>& out);
+// what a plate is for (PL_UFP, PL_SIDE, ...) from where it faces
+int plateRole(const PlateGeo& g, bool turret, float zF);
+std::string bodyPlateName(const Blueprint& bp, int body, int prof, int idx, float zF);
+void bodyPlateNames(const std::vector<PlateGeo>& P, bool turret, float zF, std::vector<std::string>& out);
+void setRoleThick(Design& d, int role, float mm);
+// how much harder a plate is to make than an upright or flat one (0 = easy, ~1 = steeply sloped)
+float plateWork(float slopeDeg);
+// road wheel radius (m) and evenly spaced centres along the track run
+float wheelRadius(int style, float trackH);
+void autoWheelX(int style, int n, float xa, float xb, float trackH, std::vector<float>& out);
+void wheelPositions(const Design& d, const HullShape& s, std::vector<float>& out);
+
+struct BodyMesh {
+    HullShape S;                          // metres
+    std::vector<float> hull, open, tur;   // triangles (tiles): hull, open-top floor, turret (turret frame)
+    float gunX = 0, gunZ = 0;             // barrel origin (tiles; turret frame if there is a turret)
+};
+std::shared_ptr<const BodyMesh> buildBodyMesh(const Design& d, const HullShape& s);
+void buildArmorFaces(const Design& d, const HullShape& s, std::vector<ArmorFace>& out);
 
 // one module / crew member of a fielded vehicle (box in metres; turret parts in the turret frame)
 struct VPart {
@@ -318,6 +403,11 @@ struct DesignStats {
     float cover = 0;    // AT guns: share of the crew behind the shield
     float pressure = 0; // ground pressure kg/cm^2
     float suspLoad = 0; // weight / suspension capacity
+    float rideK = 1;    // ride quality: cross-country speed factor from the suspension
+    float moveAcc = 0.55f; // hit chance kept while firing on the move
+    int wheels = 0;     // road wheels per side
+    int nPlates = 0, nSloped = 0; // welded plates, and how many of them are sloped
+    float slopeWork = 0; // extra work for sloped plates (sum of plateWork)
     float plateMass = 0, turretMass = 0;
     float buildTime = 0;
     int moneyCost = 0;

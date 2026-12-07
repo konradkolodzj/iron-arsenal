@@ -57,6 +57,7 @@ void runDuel(App& a, const char* dir, Faction pf);
 void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dir);
 void writePNG(const char* path, int w, int h, const std::vector<uint8_t>& rgbBottomUp);
 std::string g_capturePath; // set by the autotest to grab the next frame
+FakeMouse g_fakeMouse;
 
 static void applyStyle(float scale) {
     ImGui::GetStyle() = ImGuiStyle(); // ScaleAllSizes is cumulative: start from the defaults
@@ -424,6 +425,12 @@ bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input) {
 
     ImGui_ImplOpenGL2_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    if (g_fakeMouse.on) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(g_fakeMouse.x, g_fakeMouse.y);
+        for (int b = 0; b < 3; b++) io.AddMouseButtonEvent(b, g_fakeMouse.down[b]);
+        if (g_fakeMouse.wheel != 0) { io.AddMouseWheelEvent(0, g_fakeMouse.wheel); g_fakeMouse.wheel = 0; }
+    }
     ImGui::NewFrame();
 
     if (a.screen == SCR_MENU) {

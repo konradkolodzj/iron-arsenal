@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 
 #include "defs.h"
 
 static float rad(float d) { return d * PI_F / 180.0f; }
-static float tanD(float d) { return std::tan(rad(std::clamp(d, 0.0f, 80.0f))); }
 
 // ---------------------------------------------------------------- tables
 const PartInfo PARTS[PA_COUNT] = {
@@ -88,74 +88,6 @@ float ringNeeded(int tier) {
     return r[std::clamp(tier, 0, 5)];
 }
 
-// ---------------------------------------------------------------- hull shape
-HullShape shapeFromBlueprint(const Blueprint& bp, float trackW) {
-    HullShape s;
-    s.trackW = trackW;
-    s.W = bp.wid + 2 * trackW;
-    s.zB = BP_CLEAR;
-    s.zF = s.zB + bp.lowH;
-    s.zR = s.zF + bp.upH;
-    s.xN = bp.len * 0.5f;
-    s.xT = -bp.len * 0.5f;
-    s.xRF = s.xN - bp.upH * tanD(bp.aUFP);
-    s.xRR = s.xT + bp.upH * tanD(bp.aRear);
-    s.xBF = s.xN - bp.lowH * tanD(bp.aLFP);
-    s.xBR = s.xT + bp.lowH * tanD(bp.aRearL);
-    if (s.xRF - s.xRR < 0.3f) { float m = (s.xRF + s.xRR) * 0.5f; s.xRF = m + 0.15f; s.xRR = m - 0.15f; }
-    if (s.xBF - s.xBR < 0.3f) { float m = (s.xBF + s.xBR) * 0.5f; s.xBF = m + 0.15f; s.xBR = m - 0.15f; }
-    s.tanS = tanD(bp.aSide);
-    s.wRoof = std::max(0.3f, s.W - 2 * bp.upH * s.tanS);
-    s.turret = bp.turret != TB_NONE;
-    s.cast = bp.turret == TB_CAST;
-    s.tx = bp.tx;
-    s.tx0 = bp.tx - bp.tLen * 0.5f;
-    s.tx1 = bp.tx + bp.tLen * 0.5f;
-    s.tw = bp.tWid * 0.5f;
-    s.tH = bp.tH;
-    s.tz1 = s.zR + bp.tH;
-    s.tanTF = tanD(bp.aTF);
-    s.tanTS = tanD(bp.aTS);
-    s.tanTR = tanD(bp.aTR);
-    s.ring = s.turret ? std::min(bp.tLen, bp.tWid) - 0.1f : 0.0f;
-    return s;
-}
-HullShape hullShape(const Design& d) {
-    float tw = d.kind == DK_HALFTRACK ? 0.28f : trackWidthM(d.tracks);
-    return shapeFromBlueprint(d.bp, tw);
-}
-
-float HullShape::frontAt(float z) const {
-    if (z <= zF) return xBF + (xN - xBF) * std::clamp((z - zB) / std::max(0.01f, zF - zB), 0.0f, 1.0f);
-    return xN + (xRF - xN) * std::clamp((z - zF) / std::max(0.01f, zR - zF), 0.0f, 1.0f);
-}
-float HullShape::rearAt(float z) const {
-    if (z <= zF) return xBR + (xT - xBR) * std::clamp((z - zB) / std::max(0.01f, zF - zB), 0.0f, 1.0f);
-    return xT + (xRR - xT) * std::clamp((z - zF) / std::max(0.01f, zR - zF), 0.0f, 1.0f);
-}
-float HullShape::halfWAt(float z) const {
-    if (z < zF) return W * 0.5f - trackW;
-    return W * 0.5f - (std::min(z, zR) - zF) * tanS;
-}
-bool HullShape::inHull(float x, float y, float z) const {
-    const float e = 0.005f;
-    if (z < zB - e || z > zR + e) return false;
-    return x <= frontAt(z) + e && x >= rearAt(z) - e && std::fabs(y) <= halfWAt(z) + e;
-}
-bool HullShape::inTurret(float x, float y, float z) const {
-    const float e = 0.005f;
-    if (!turret || z < zR - 0.02f || z > tz1 + e) return false;
-    float h = std::max(0.0f, z - zR);
-    float f = tx1 - h * tanTF, r = tx0 + h * tanTR, w = tw - h * tanTS;
-    if (x > f + e || x < r - e || std::fabs(y) > w + e) return false;
-    if (cast) { // rounded corners
-        float hl = std::max(0.05f, (f - r) * 0.5f), hw = std::max(0.05f, w);
-        float u = (x - (f + r) * 0.5f) / hl, v = y / hw;
-        if (u * u * u * u + v * v * v * v > 1.08f) return false;
-    }
-    return true;
-}
-
 // ---------------------------------------------------------------- parts
 void partBox(const Design& d, const Part& p, float b[6]) {
     float sx = PARTS[p.type].sx, sy = PARTS[p.type].sy, sz = PARTS[p.type].sz;
@@ -180,26 +112,31 @@ bool breechBox(const Design& d, float b[6]) {
     HullShape s = hullShape(d);
     float xf, zc;
     if (s.turret) { // breech face flush with the mantlet (the turret front at the top of the breech)
-        zc = s.zR + d.bp.tH * 0.45f;
-        xf = s.tx1 - (zc + h * 0.5f - s.zR) * s.tanTF - 0.03f;
+        zc = s.tz0 + (d.bp.gunZ >= 0 ? d.bp.gunZ : s.tH * 0.45f);
+        zc = std::max(s.tz0 + h * 0.5f + 0.02f, std::min(s.tz1 - h * 0.5f - 0.02f, zc));
+        xf = s.tx + std::min(s.tFrontAt(zc - h * 0.5f - s.tz0), s.tFrontAt(zc + h * 0.5f - s.tz0)) - 0.03f;
     } else if (d.bp.openTop) { // pedestal mount above the open compartment, centred on the mount point
-        zc = s.zR + 0.3f;
+        zc = d.bp.gunZ >= 0 ? d.bp.gunZ : s.topAt(d.bp.tx) + 0.3f;
         xf = d.bp.tx + L * 0.5f;
-    } else { // casemate: through the glacis
-        zc = s.zF + d.bp.upH * 0.55f;
+    } else { // casemate: through the front plate
+        zc = d.bp.gunZ >= 0 ? d.bp.gunZ : (s.zR > s.zF + 0.3f ? s.zF + (s.zR - s.zF) * 0.55f : s.zB + (s.zR - s.zB) * 0.6f);
+        zc = std::max(s.zB + h * 0.5f + 0.02f, std::min(s.zR - h * 0.5f - 0.02f, zc));
         xf = std::min(s.frontAt(zc - h * 0.5f), s.frontAt(zc + h * 0.5f)) - 0.04f;
     }
     b[0] = xf - L; b[1] = xf; b[2] = -w * 0.5f; b[3] = w * 0.5f; b[4] = zc - h * 0.5f; b[5] = zc + h * 0.5f;
     return true;
 }
 
-bool partInTurret(const Design& d, const Part& p) {
-    if (d.kind == DK_ATGUN || d.bp.turret == TB_NONE) return false;
+// a part turns with the turret if it reaches above the turret base and stands on the turret floor
+static bool partInTurretS(const Design& d, const HullShape& s, const Part& p) {
+    if (!s.turret) return false;
     float b[6];
     partBox(d, p, b);
-    HullShape s = hullShape(d);
-    float u = (p.x - s.tx) / std::max(0.1f, d.bp.tLen * 0.5f), v = p.y / std::max(0.1f, d.bp.tWid * 0.5f);
-    return u * u + v * v <= 1.0f && b[5] > s.zR + 0.05f;
+    return b[5] > s.tz0 + 0.05f && inOutline(s.tur.side, p.x - s.tx, 0.05f) && std::fabs(p.y) <= crossHalfW(s.tur.cross, 0.05f, 1);
+}
+bool partInTurret(const Design& d, const Part& p) {
+    if (d.kind == DK_ATGUN || d.bp.turret == TB_NONE) return false;
+    return partInTurretS(d, hullShape(d), p);
 }
 
 static bool overlap(const float a[6], const float b[6]) {
@@ -216,7 +153,10 @@ static bool boxInside(const Design& d, const HullShape& s, const float b[6], boo
     auto ok = [&](float x, float y, float z) {
         if (s.inHull(x, y, z) || s.inTurret(x, y, z)) return true;
         // open compartment: a seated man's head and shoulders stick out above the roof line
-        if (open && person && z > s.zR && z < s.zR + 0.55f) return s.inHull(x, y, s.zR);
+        if (open && person) {
+            float top = s.topAt(x);
+            if (z > top - 0.01f && z < top + 0.55f) return s.inHull(x, y, top - 0.01f);
+        }
         return false;
     };
     for (int i = 0; i < 2; i++)
@@ -225,10 +165,10 @@ static bool boxInside(const Design& d, const HullShape& s, const float b[6], boo
             if (!ok(xt[i], yt[j], b[5])) return false;
         }
     // a box reaching from the hull into the turret must pass through the turret base
-    if (s.turret && b[4] < s.zR - 0.02f && b[5] > s.zR + 0.02f && !(open && person)) {
+    if (s.turret && b[4] < s.tz0 - 0.02f && b[5] > s.tz0 + 0.02f && !(open && person)) {
         for (int i = 0; i < 2; i++)
             for (int j = 0; j < 2; j++)
-                if (!s.inTurret(xt[i], yt[j], s.zR)) return false;
+                if (!s.inTurret(xt[i], yt[j], s.tz0)) return false;
     }
     return true;
 }
@@ -237,12 +177,10 @@ static float dist3(float ax, float ay, float az, float bx, float by, float bz) {
     return std::sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by) + (az - bz) * (az - bz));
 }
 
-std::string partProblem(const Design& d, int idx) {
+static std::string partProblemS(const Design& d, const HullShape& s, const float* br, bool hasBreech, int idx) {
     const Part& p = d.bp.parts[idx];
     float b[6];
     partBox(d, p, b);
-    float br[6];
-    bool hasBreech = breechBox(d, br);
     if (d.kind == DK_ATGUN) {
         if (b[1] > 0.35f || b[0] < -2.8f || std::fabs(p.y) > 1.6f) return "Too far from the gun";
         if (!d.splitTrail && b[0] < -0.2f && b[2] < 0.12f && b[3] > -0.12f) return "Standing on the trail";
@@ -256,7 +194,6 @@ std::string partProblem(const Design& d, int idx) {
         if (p.type == PA_GUNNER && (p.x < -1.1f || std::fabs(p.y) > 1.0f)) return "The gun layer must kneel beside the breech";
         return "";
     }
-    HullShape s = hullShape(d);
     bool person = isPerson(p.type);
     if (!boxInside(d, s, b, person)) {
         bool high = b[5] > s.zR + 0.02f;
@@ -270,7 +207,7 @@ std::string partProblem(const Design& d, int idx) {
         partBox(d, d.bp.parts[j], o);
         if (overlap(b, o)) return std::string("Overlaps the ") + PARTS[d.bp.parts[j].type].name;
     }
-    bool inT = partInTurret(d, p);
+    bool inT = partInTurretS(d, s, p);
     float bx = (br[0] + br[1]) * 0.5f, by = (br[2] + br[3]) * 0.5f, bz = (br[4] + br[5]) * 0.5f;
     float cz = (b[4] + b[5]) * 0.5f;
     switch (p.type) {
@@ -294,13 +231,20 @@ std::string partProblem(const Design& d, int idx) {
     }
     return "";
 }
+std::string partProblem(const Design& d, int idx) {
+    float br[6] = {0, 0, 0, 0, 0, 0};
+    bool hasBreech = breechBox(d, br);
+    HullShape s;
+    if (d.kind != DK_ATGUN) s = hullShape(d);
+    return partProblemS(d, s, br, hasBreech, idx);
+}
 
 // ---------------------------------------------------------------- automatic placement
 static float prefScore(const Design& d, const HullShape& s, int type, const Part& p, bool frontDrive) {
     float br[6] = {0, 0, 0, 0, 0, 0};
     bool hb = breechBox(d, br);
     float bx = hb ? (br[0] + br[1]) * 0.5f : s.tx, bw = hb ? (br[3] - br[2]) * 0.5f : 0.2f;
-    bool inT = partInTurret(d, p);
+    bool inT = d.kind != DK_ATGUN && partInTurretS(d, s, p);
     float zrel = p.z - s.zB;
     if (d.kind != DK_ATGUN && d.bp.openTop && isPerson(type)) // open compartment: sit with the head above the sides
         zrel = std::fabs(p.z + PARTS[type].sz - (s.zR + 0.35f)) * 3;
@@ -345,35 +289,40 @@ bool autoPlace(Design& d, int type, float nearX, float nearY, float nearZ) {
     float best = 1e9f, bx = 0, by = 0, bz = 0;
     bool found = false;
     bool nearGiven = nearX < 1e8f || nearY < 1e8f || nearZ < 1e8f;
+    float br[6] = {0, 0, 0, 0, 0, 0};
+    bool hasBreech = breechBox(d, br);
+    HullShape s;
+    if (d.kind != DK_ATGUN) s = hullShape(d);
     if (d.kind == DK_ATGUN) {
         for (float x = -2.4f; x <= 0.2f; x += 0.1f)
             for (float y = -1.3f; y <= 1.31f; y += 0.1f) {
                 Part& q = d.bp.parts[idx];
                 q.x = x; q.y = y; q.z = 0;
-                if (!partProblem(d, idx).empty()) continue;
+                if (!partProblemS(d, s, br, hasBreech, idx).empty()) continue;
                 float sc = nearGiven ? std::hypot(nearX < 1e8f ? x - nearX : 0.0f, nearY < 1e8f ? y - nearY : 0.0f)
                                      : prefScore(d, HullShape(), type, q, true);
                 if (sc < best) { best = sc; bx = x; by = y; bz = 0; found = true; }
             }
     } else {
-        HullShape s = hullShape(d);
         std::vector<float> zs;
         zs.push_back(s.zB);
         if (isPerson(type)) {
             for (float k = 0.15f; k <= 0.56f; k += 0.1f) zs.push_back(s.zR + k - sz);
+            if (s.turret && std::fabs(s.tz0 - s.zR) > 0.05f)
+                for (float k = 0.15f; k <= 0.56f; k += 0.1f) zs.push_back(s.tz0 + k - sz);
         } else {
             zs.push_back(s.zB + 0.3f);
             zs.push_back(s.zF);
-            if (s.turret) zs.push_back(s.zR + 0.03f);
+            if (s.turret) zs.push_back(s.tz0 + 0.03f);
         }
         float step = 0.1f;
         for (float z : zs) {
             if (z < s.zB - 0.001f) continue;
-            for (float x = s.xT; x <= s.xN + 0.001f; x += step)
+            for (float x = std::floor(s.x0 * 10) / 10; x <= s.x1 + 0.001f; x += step)
                 for (float y = -s.W * 0.5f; y <= s.W * 0.5f + 0.001f; y += step) {
                     Part& q = d.bp.parts[idx];
                     q.x = x; q.y = std::fabs(y) < 0.01f ? 0.0f : y; q.z = z;
-                    if (!partProblem(d, idx).empty()) continue;
+                    if (!partProblemS(d, s, br, hasBreech, idx).empty()) continue;
                     float sc;
                     if (nearGiven)
                         sc = dist3(nearX < 1e8f ? x : 0, nearY < 1e8f ? y : 0, nearZ < 1e8f ? z : 0,
@@ -410,68 +359,15 @@ void autoLayout(Design& d) {
     }
 }
 
-// ---------------------------------------------------------------- plates
-bool plateExists(const Design& d, int pl) {
-    if (d.kind == DK_ATGUN) return pl == PL_TF;
-    if (pl == PL_ROOF && d.bp.openTop) return false;
-    if (pl >= PL_TF && d.bp.turret == TB_NONE) return false;
-    return true;
-}
-float plateSlope(const Design& d, int pl) {
-    const Blueprint& b = d.bp;
-    if (d.kind == DK_ATGUN) return d.shieldA;
-    switch (pl) {
-        case PL_UFP: return b.aUFP;
-        case PL_LFP: return b.aLFP;
-        case PL_SIDE: return b.aSide;
-        case PL_SIDE_L: return 0;
-        case PL_REAR: return b.aRear;
-        case PL_REAR_L: return b.aRearL;
-        case PL_TF: return b.aTF;
-        case PL_TS: return b.aTS;
-        case PL_TR: return b.aTR;
-        default: return 90; // roofs and floor lie flat
-    }
-}
+// ---------------------------------------------------------------- AT gun shield (vehicles use free-form plates)
+bool plateExists(const Design& d, int pl) { return d.kind == DK_ATGUN && pl == PL_TF; }
+float plateSlope(const Design& d, int pl) { return d.kind == DK_ATGUN && pl == PL_TF ? d.shieldA : 90.0f; }
 void setPlateSlope(Design& d, int pl, float deg) {
-    Blueprint& b = d.bp;
-    float a = std::clamp(deg, 0.0f, 70.0f);
-    if (d.kind == DK_ATGUN) { d.shieldA = std::clamp(deg, 0.0f, 45.0f); return; }
-    switch (pl) {
-        case PL_UFP: b.aUFP = a; break;
-        case PL_LFP: b.aLFP = a; break;
-        case PL_SIDE: b.aSide = std::min(a, 55.0f); break;
-        case PL_REAR: b.aRear = a; break;
-        case PL_REAR_L: b.aRearL = a; break;
-        case PL_TF: b.aTF = std::min(a, 60.0f); break;
-        case PL_TS: b.aTS = std::min(a, 50.0f); break;
-        case PL_TR: b.aTR = std::min(a, 50.0f); break;
-        default: break;
-    }
+    if (d.kind == DK_ATGUN && pl == PL_TF) d.shieldA = std::clamp(deg, 0.0f, 45.0f);
 }
 float plateArea(const Design& d, int pl) {
     if (!plateExists(d, pl)) return 0;
-    if (d.kind == DK_ATGUN) return d.shieldW * d.shieldH / std::cos(rad(d.shieldA));
-    const Blueprint& b = d.bp;
-    HullShape s = hullShape(d);
-    float roofLen = s.xRF - s.xRR, bellyLen = s.xBF - s.xBR;
-    float tTopW = std::max(0.1f, b.tWid - 2 * b.tH * s.tanTS);
-    float tTopL = std::max(0.1f, b.tLen - b.tH * (s.tanTF + s.tanTR));
-    switch (pl) {
-        case PL_UFP: return b.upH / std::cos(rad(b.aUFP)) * (s.W + s.wRoof) * 0.5f;
-        case PL_LFP: return b.lowH / std::cos(rad(b.aLFP)) * b.wid;
-        case PL_SIDE: return 2 * b.upH / std::cos(rad(b.aSide)) * (b.len + roofLen) * 0.5f;
-        case PL_SIDE_L: return 2 * b.lowH * (b.len + bellyLen) * 0.5f;
-        case PL_REAR: return b.upH / std::cos(rad(b.aRear)) * (s.W + s.wRoof) * 0.5f;
-        case PL_REAR_L: return b.lowH / std::cos(rad(b.aRearL)) * b.wid;
-        case PL_ROOF: return roofLen * s.wRoof;
-        case PL_FLOOR: return bellyLen * b.wid + 2 * b.len * s.trackW; // belly + sponson floors over the tracks
-        case PL_TF: return b.tH / std::cos(rad(b.aTF)) * (b.tWid + tTopW) * 0.5f;
-        case PL_TS: return 2 * b.tH / std::cos(rad(b.aTS)) * (b.tLen + tTopL) * 0.5f;
-        case PL_TR: return b.tH / std::cos(rad(b.aTR)) * (b.tWid + tTopW) * 0.5f;
-        case PL_TROOF: return tTopW * tTopL;
-        default: return 0;
-    }
+    return d.shieldW * d.shieldH / std::cos(rad(d.shieldA));
 }
 
 // ---------------------------------------------------------------- stats
@@ -482,7 +378,7 @@ static void fieldParts(const Design& d, const HullShape& s, std::vector<VPart>& 
         partBox(d, p, b);
         VPart v;
         v.type = p.type;
-        v.turret = partInTurret(d, p);
+        v.turret = partInTurretS(d, s, p);
         float ox = v.turret ? s.tx : 0.0f;
         v.x0 = b[0] - ox; v.x1 = b[1] - ox; v.y0 = b[2]; v.y1 = b[3]; v.z0 = b[4]; v.z1 = b[5];
         out.push_back(v);
@@ -572,30 +468,57 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     if (!ht && d.tracks == TR_WIDE && !t.wide) err("Wide tracks not yet unlocked");
     if (!ht && d.susp == SU_TORSION && !t.torsion) err("Torsion bars not yet unlocked");
     if (bp.turret == TB_CAST && !t.cast) err("Cast turrets not yet unlocked");
-    if (!ht && (d.roadWheels < 3 || d.roadWheels > 9)) err("Road wheels must be 3..9 per side");
+    // ---- the outlines
+    if (!outlineSimple(sh.hull.side)) err("The hull outline crosses itself");
+    if (sh.turret && !outlineSimple(sh.tur.side)) err("The turret outline crosses itself");
+    if (sh.zB < 0.25f) err("The belly scrapes the ground (keep it 0.25 m up)");
+    if (!ht && sh.zB > sh.zF - 0.15f) err("The hull sits above the tracks (lower the belly or raise the tracks)");
+    if (sh.x1 - sh.x0 > 9.5f) err("Hull longer than 9.5 m");
+    if (sh.W > 3.8f) err("Wider than 3.8 m: too wide for the railway");
+    if (sh.zR > 3.2f || (sh.turret && sh.tz1 > 3.6f)) err("Too tall");
+
+    // ---- running gear
+    int style = std::clamp(d.wheelStyle, 0, 3), susp = std::clamp(d.susp, 0, 2);
+    int nW = ht ? 5 : d.roadWheels;
+    std::vector<float> wx;
+    float wr = wheelRadius(style, sh.zF);
+    if (!ht) {
+        if (nW < 2 || nW > 12) err("Road wheels must be 2..12 per side");
+        wheelPositions(d, sh, wx);
+        std::sort(wx.begin(), wx.end());
+        bool out = false, lap = false;
+        for (size_t i = 0; i < wx.size(); i++) {
+            if (wx[i] - wr < sh.xT - 0.25f || wx[i] + wr > sh.xN + 0.25f) out = true;
+            if (i > 0 && wx[i] - wx[i - 1] < (style == WS_INTERLEAVED ? wr * 0.95f : 2 * wr * 0.97f)) lap = true;
+        }
+        if (out) err("A road wheel sticks out of the track run");
+        if (lap) err(style == WS_INTERLEAVED ? "Road wheels too close even interleaved" : "Road wheels overlap (space them out, pick smaller wheels or interleave them)");
+    }
 
     // ---- parts
     int nDriver = 0, nGunner = 0, nLoader = 0, nCmd = 0, nRadio = 0, nPax = 0, nEngine = 0, nTrans = 0, nFuel = 0, nAmmo = 0, nSet = 0;
     bool cmdInTurret = false, readyRack = false;
     float partMass = 0;
+    float brk[6] = {0, 0, 0, 0, 0, 0};
+    bool hasBreech = breechBox(d, brk);
     for (int i = 0; i < (int)bp.parts.size(); i++) {
         const Part& p = bp.parts[i];
         switch (p.type) {
             case PA_DRIVER: nDriver++; break;
             case PA_GUNNER: nGunner++; break;
             case PA_LOADER: nLoader++; break;
-            case PA_COMMANDER: nCmd++; if (partInTurret(d, p)) cmdInTurret = true; break;
+            case PA_COMMANDER: nCmd++; if (partInTurretS(d, sh, p)) cmdInTurret = true; break;
             case PA_RADIO: nRadio++; break;
             case PA_PASSENGER: nPax++; break;
             case PA_ENGINE: nEngine++; break;
             case PA_TRANSMISSION: nTrans++; break;
             case PA_FUEL: nFuel++; break;
-            case PA_AMMO: nAmmo++; if (partInTurret(d, p)) readyRack = true; break;
+            case PA_AMMO: nAmmo++; if (partInTurretS(d, sh, p)) readyRack = true; break;
             case PA_RADIOSET: nSet++; break;
             default: break;
         }
         partMass += p.type == PA_ENGINE ? ENGINES[e].mass : PARTS[p.type].mass;
-        std::string why = partProblem(d, i);
+        std::string why = partProblemS(d, sh, brk, hasBreech, i);
         if (!why.empty()) {
             s.badParts.push_back(i);
             err(std::string(PARTS[p.type].name) + ": " + why);
@@ -630,24 +553,65 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
             err(buf);
         }
         if (sh.ring > 1.5f && !t.large) err("Turret ring over 1.50 m needs the large turret tech");
-        if (sh.ring > sh.wRoof + 0.02f) err("Turret ring wider than the hull roof");
-        if (sh.tx - sh.ring * 0.5f < sh.xRR - 0.05f || sh.tx + sh.ring * 0.5f > sh.xRF + 0.05f) err("Turret ring overhangs the hull roof");
+        // the ring sits on the roof: inside it, and level
+        bool inside = true, level = true;
+        for (int k = 0; k < 16; k++) {
+            float a = k * 2 * PI_F / 16, x = sh.tx + std::cos(a) * sh.ring * 0.5f, y = std::sin(a) * sh.ring * 0.5f;
+            if (!sh.inHull(x, y, sh.tz0 - 0.03f)) inside = false;
+            if (std::fabs(sh.topAt(x) - sh.tz0) > 0.04f) level = false;
+        }
+        if (!inside) err("Turret ring overhangs the hull roof");
+        else if (!level) err("The turret ring must sit on a level part of the roof");
     }
 
-    // ---- mass
-    float hullPl = 0, turPl = 0;
-    for (int pl = 0; pl < PL_COUNT; pl++) {
-        float m = plateArea(d, pl) * bp.thick[pl] * 0.00785f;
-        if (pl >= PL_TF) turPl += m; else hullPl += m;
-    }
+    // ---- plates: mass, and the work of cutting and welding them
+    std::vector<PlateGeo> HP, TP;
+    bodyPlates(sh.hull, bp.openTop, sh.zR, HP);
+    if (sh.turret) bodyPlates(sh.tur, false, 0, TP);
+    float hullPl = 0, turPl = 0, hullWork = 0, turWork = 0, slopeSum = 0, slopeCost = 0;
+    int nPlates = 0, nSloped = 0;
+    for (int body = 0; body < 2; body++)
+        for (auto& g : body == 0 ? HP : TP) {
+            if (g.open || g.t <= 0) continue;
+            int cnt = g.prof == 1 ? 2 : 1;
+            float m = g.area * cnt * g.t * 0.00785f;
+            float w = plateWork(g.slope);
+            float work = m * (1 + 2.0f * w) + cnt * (0.15f + 0.5f * w);
+            if (body == 0) { hullPl += m; hullWork += work; }
+            else { turPl += m; turWork += sh.cast ? m : work; }
+            if (body == 0 || !sh.cast) {
+                nPlates += cnt;
+                if (w > 0.25f) nSloped += cnt;
+                slopeSum += w * cnt;
+                slopeCost += w * cnt * (1 + 0.5f * g.area); // big sloped plates: long bevels, long angled welds
+            }
+        }
     s.plateMass = hullPl;
     s.turretMass = turPl;
-    float vol = bp.len * sh.W * (bp.lowH + bp.upH);
+    s.nPlates = nPlates;
+    s.nSloped = nSloped;
+    s.slopeWork = slopeCost;
+    // inside volume (for the fittings' weight)
+    float vol = 0;
+    {
+        std::vector<float> us;
+        const int N = 16;
+        float dz = (sh.zR - sh.zB) / N;
+        for (int k = 0; k < N; k++) {
+            float z = sh.zB + (k + 0.5f) * dz;
+            outlineSpans(sh.hull.side, z, us);
+            float l = 0;
+            for (size_t q = 0; q + 1 < us.size(); q += 2) l += us[q + 1] - us[q];
+            vol += l * 2 * sh.halfWAt(z) * dz;
+        }
+    }
+    float run = std::max(1.0f, sh.xN - sh.xT);
     float gear;
     if (ht) gear = 1.7f;
     else {
-        static const float wheelM[3] = {0.13f, 0.27f, 0.2f};
-        gear = 0.55f * sh.trackW * bp.len * 2 + d.roadWheels * 2 * wheelM[std::clamp(d.susp, 0, 2)];
+        static const float wheelM[4] = {0.12f, 0.26f, 0.17f, 0.2f}; // bogie pair wheel, big Christie, plain, interleaved
+        static const float springM[3] = {0.01f, 0.04f, 0.03f};
+        gear = 0.55f * sh.trackW * run * 2 + nW * 2 * (wheelM[style] + springM[susp]) + d.rollers * 2 * 0.03f;
     }
     s.weight = hullPl + turPl + gear + partMass + GUN_WEIGHT[gun] + 0.5f + 0.03f * vol + (sh.turret ? 0.3f : 0.0f);
     if (s.weight > 14 && !t.medium) err("Over 14 t: needs the medium chassis tech (survive more attacks)");
@@ -658,25 +622,36 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     // ---- mobility
     s.power = ENGINES[e].hp;
     float pw = s.power / std::max(0.5f, s.weight);
+    s.wheels = nW;
     if (ht) {
         s.speed = 0.07f * pw;
         if (s.weight > 9.5f) { s.speed *= 9.5f / s.weight; note("Heavy for a half-track: slow"); }
     } else {
         static const float suspK[3] = {1.0f, 1.15f, 1.08f};
-        s.speed = 0.06f * pw * suspK[std::clamp(d.susp, 0, 2)];
-        float contact = bp.len * 0.82f;
+        s.speed = 0.06f * pw * suspK[susp];
+        float contact = run * 0.82f;
         s.pressure = s.weight * 1000.0f / (2 * sh.trackW * 100 * contact * 100);
         if (s.pressure > 1.05f) {
             s.speed *= std::max(0.5f, 1.05f / s.pressure);
             note("High ground pressure: the tracks sink (wider tracks or a longer hull)");
         }
+        // every road wheel carries its share: more (or bigger) wheels ride smoother and faster over rough ground
         static const float cap[3] = {1.5f, 2.8f, 3.6f};
-        float capacity = 2 * d.roadWheels * cap[std::clamp(d.susp, 0, 2)];
-        s.suspLoad = s.weight / capacity;
+        static const float capW[4] = {0.8f, 1.2f, 1.0f, 1.1f};
+        float capacity = 2 * nW * cap[susp] * capW[style];
+        s.suspLoad = s.weight / std::max(0.1f, capacity);
+        s.rideK = std::clamp(1.12f - 0.22f * s.suspLoad, 0.8f, 1.1f);
         if (s.suspLoad > 1) {
-            s.speed *= std::max(0.45f, 1 / s.suspLoad);
-            note("Overloaded suspension: slow (more road wheels or stronger suspension)");
+            s.rideK *= std::max(0.5f, 1 / s.suspLoad);
+            note("Overloaded suspension: slow (more road wheels, bigger wheels or stronger springs)");
         }
+        s.speed *= s.rideK;
+        if (d.rollers == 0 && (style == WS_BOGIE || style == WS_TORSION)) {
+            s.speed *= 0.92f;
+            note("Small road wheels without return rollers: the track sags and slaps (-8% speed)");
+        }
+        static const float suspAcc[3] = {0.0f, 0.02f, 0.04f};
+        s.moveAcc = std::clamp(0.64f - 0.14f * s.suspLoad + suspAcc[susp] + std::min(0.06f, 0.01f * (nW - 4)), 0.35f, 0.72f);
     }
     s.speed = std::clamp(s.speed, 0.12f, 1.6f);
     s.turnRate = std::clamp(1.75f - 0.022f * s.weight, 0.5f, 1.6f);
@@ -686,7 +661,7 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     else s.traverse = 0;
     if (!sh.turret && bp.openTop && gun < 2) s.casemate = false; // MG on a ring mount
     s.hp = 80 + s.weight * 6;
-    float side = bp.len * (bp.lowH + bp.upH) + (sh.turret ? bp.tLen * bp.tH : 0.0f);
+    float side = std::fabs(outlineArea(sh.hull.side)) + (sh.turret ? std::fabs(outlineArea(sh.tur.side)) : 0.0f);
     s.size = std::clamp(0.35f + 0.09f * side, 0.5f, 1.45f);
     s.crew = crew;
     s.passengers = nPax;
@@ -696,35 +671,63 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     s.accK = (nSet > 0 ? 1.08f : 1.0f) * (nCmd > 0 ? 1.0f : 0.9f);
     s.scanK = nCmd == 0 ? 1.6f : ((sh.turret && !cmdInTurret) ? 1.25f : 1.0f);
 
-    // ---- armour
+    // ---- armour: every plate on its own
     ArmorSet& A = s.arm;
-    A.hf = {bp.thick[PL_UFP], bp.aUFP};
-    A.hfl = {bp.thick[PL_LFP], bp.aLFP};
-    A.hs = {bp.thick[PL_SIDE], bp.aSide};
-    A.hsl = {bp.thick[PL_SIDE_L], 0};
-    A.hr = {bp.thick[PL_REAR], bp.aRear};
-    A.hrl = {bp.thick[PL_REAR_L], bp.aRearL};
+    auto faces = std::make_shared<std::vector<ArmorFace>>();
+    buildArmorFaces(d, sh, *faces);
+    A.faces = faces;
     A.openTop = bp.openTop;
-    if (sh.turret) {
-        float k = sh.cast ? 0.92f : 1.0f; // cast steel is a little weaker than rolled plate
-        A.tf = {bp.thick[PL_TF] * k, bp.aTF};
-        A.ts = {bp.thick[PL_TS] * k, bp.aTS};
-        A.tr = {bp.thick[PL_TR] * k, bp.aTR};
-        A.turret = true;
-    } else {
-        A.tf = A.hf; A.ts = A.hs; A.tr = A.hr;
+    A.turret = sh.turret;
+    static const float wheelArm[4] = {14, 24, 18, 30};
+    A.wheelArmor = ht ? 10.0f : wheelArm[style];
+    A.wheelCover = ht ? 0.3f : std::clamp(nW * 2 * wr * (style == WS_INTERLEAVED ? 1.25f : 1.0f) / run, 0.0f, 0.95f);
+    // the plate a shell from each direction is most likely to meet, and the protection overall
+    auto faceZ = [](const ArmorFace& f) {
+        float z = 0;
+        for (size_t i = 2; i < f.tri.size(); i += 3) z += f.tri[i];
+        return f.tri.empty() ? 0.0f : z / (f.tri.size() / 3);
+    };
+    auto pick = [&](float dx, float dy, int part, Plate& out) { // part 0 upper hull, 1 lower hull, 2 turret
+        float best = 0;
+        for (auto& f : *faces) {
+            if (f.turret != (part == 2)) continue;
+            if (part < 2 && (faceZ(f) >= sh.zF - 0.02f) != (part == 0)) continue;
+            float c = -(f.nx * dx + f.ny * dy);
+            if (c <= 0.02f || f.area * c <= best) continue;
+            best = f.area * c;
+            out = Plate{f.t, std::acos(std::min(1.0f, c)) * 180 / PI_F};
+        }
+        return best;
+    };
+    const float dirs[3][2] = {{-1, 0}, {0, -1}, {1, 0}}; // shells travelling from the front, the left side, the rear
+    Plate* up[3] = {&A.hf, &A.hs, &A.hr};
+    Plate* lo[3] = {&A.hfl, &A.hsl, &A.hrl};
+    Plate* tu[3] = {&A.tf, &A.ts, &A.tr};
+    float* ar[3] = {A.aF, A.aS, A.aR};
+    for (int k = 0; k < 3; k++) {
+        ar[k][0] = pick(dirs[k][0], dirs[k][1], 0, *up[k]);
+        ar[k][1] = pick(dirs[k][0], dirs[k][1], 1, *lo[k]);
+        if (ar[k][0] <= 0) *up[k] = *lo[k];
+        if (ar[k][1] <= 0) *lo[k] = *up[k];
+        ar[k][2] = sh.turret ? pick(dirs[k][0], dirs[k][1], 2, *tu[k]) : 0.0f;
+        if (!sh.turret) *tu[k] = *up[k];
     }
-    float tTopW = std::max(0.1f, bp.tWid - 2 * bp.tH * sh.tanTS), tTopL = std::max(0.1f, bp.tLen - bp.tH * (sh.tanTF + sh.tanTR));
-    A.aF[0] = bp.upH * (sh.W + sh.wRoof) * 0.5f;
-    A.aF[1] = bp.lowH * bp.wid;
-    A.aF[2] = sh.turret ? bp.tH * (bp.tWid + tTopW) * 0.5f : 0.0f;
-    A.aS[0] = bp.upH * (bp.len + (sh.xRF - sh.xRR)) * 0.5f;
-    A.aS[1] = bp.lowH * (bp.len + (sh.xBF - sh.xBR)) * 0.5f;
-    A.aS[2] = sh.turret ? bp.tH * (bp.tLen + tTopL) * 0.5f : 0.0f;
-    A.aR[0] = A.aF[0]; A.aR[1] = A.aF[1]; A.aR[2] = A.aF[2];
-    s.armorF = losThickness(A.hf);
-    s.armorS = losThickness(A.hs);
-    if (bp.aUFP >= 45) note("Steep glacis: many hits will ricochet");
+    {
+        float wsum = 0, los = 0, minSide = 1e9f, sideTot = 0;
+        for (auto& f : *faces) {
+            float c = f.nx; // seen from ahead
+            if (c > 0.02f) { wsum += f.area * c; los += f.area * c * f.t / std::max(0.1f, c); }
+            float cs = f.ny;
+            if (cs > 0.02f) sideTot += f.area * cs;
+        }
+        for (auto& f : *faces) {
+            float cs = f.ny;
+            if (cs > 0.02f && f.area * cs >= 0.08f * sideTot) minSide = std::min(minSide, (f.t + (f.low ? 8.0f : 0.0f)) / std::max(0.1f, cs));
+        }
+        s.armorF = wsum > 0 ? los / wsum : 0;
+        s.armorS = minSide < 1e8f ? minSide : 0;
+    }
+    if (A.hf.a >= 45) note("Steep front plate: many hits will ricochet");
 
     // ---- crew notes
     if (nLoader == 0 && gun >= 2) note("No loader: the gunner loads too (reload +70%)");
@@ -739,30 +742,39 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     if (bp.openTop) note("Open top: the crew can be hit by rifles and machine guns");
     if (nRadio > 0) note("Radio operator mans a bow MG");
 
-    // ---- bill of materials
-    b[I_HULL] = std::max(2, (int)std::lround(2 + hullPl * 1.1f));
+    // ---- bill of materials: sloped plates need bevelled edges, angled joints and bending (more hull sections)
+    b[I_HULL] = std::max(2, (int)std::lround(1 + 0.8f * hullWork));
     if (sh.turret) {
         if (sh.cast) b[I_CASTING] = std::max(1, (int)std::lround(turPl / 1.6f));
-        else b[I_PLATE] = std::max(2, (int)std::lround(turPl * 2.2f));
+        else b[I_PLATE] = std::max(2, (int)std::lround(turWork * 1.9f));
     }
     if (ht) { b[I_TRACK] = 4; b[I_WHEEL] = 2 + 6; }
     else {
-        b[I_TRACK] = (int)std::ceil(bp.len * sh.trackW * 2 * 2.2f);
-        b[I_WHEEL] = d.roadWheels * 2;
+        b[I_TRACK] = (int)std::ceil(run * sh.trackW * 2 * 2.2f);
+        b[I_WHEEL] = (int)std::lround(nW * 2 * (style == WS_CHRISTIE ? 1.5f : 1.0f)) + d.rollers;
     }
     b[I_ENGINE] = ENGINES[e].engines;
-    b[I_MECH] = 2 + (sh.turret ? 1 : 0) + (!ht && d.susp == SU_TORSION ? 2 : 0) + (gun > 0 ? 1 : 0) + nSet;
+    int springs = ht ? 0 : (susp == SU_LEAF ? nW / 4 : (nW + 2) / 3);
+    b[I_MECH] = 2 + (sh.turret ? 1 : 0) + springs + (gun > 0 ? 1 : 0) + nSet;
     if (gun > 0) b[gunItem(gun)] += 1;
     int mgs = (gun == 0 ? 1 : 0) + (d.coaxMG && gun > 0 ? 1 : 0) + (nRadio > 0 ? 1 : 0);
     b[I_MG] = mgs;
     b[I_RIFLE] = nPax;
-    s.buildTime = 15 + s.weight * 1.3f;
-    s.moneyCost = (int)(60 + s.weight * 7);
+    int extra = std::max(0, nPlates - 18); // every plate past a plain box hull and turret: more cutting and welding
+    s.buildTime = 15 + s.weight * 1.3f + 2.0f * slopeCost + 0.5f * extra;
+    s.moneyCost = (int)(60 + s.weight * 7 + 6 * slopeCost + 2 * extra);
+    if (slopeSum > 0.5f) {
+        char buf[128];
+        snprintf(buf, sizeof buf, "%d of %d plates sloped: bevelled and bent (+%d s to build, +%d %s)", nSloped, nPlates,
+                 (int)(2.0f * slopeCost), (int)(6 * slopeCost), currencyName(f));
+        note(buf);
+    }
 
     fieldParts(d, sh, s.parts);
     s.look = designLook(d, f);
     return s;
 }
+
 
 // ---------------------------------------------------------------- look
 Look designLook(const Design& d, Faction f) {
@@ -804,50 +816,60 @@ Look designLook(const Design& d, Faction f) {
         if (p.type == PA_TRANSMISSION) L.frontDrive = p.x >= 0;
         if (p.type == PA_RADIO) L.hullMG = true;
     }
-    L.len = bp.len * T;
+    float len = std::max(0.5f, s.x1 - s.x0);
+    L.len = len * T;
     L.wid = s.W * T;
     L.trackW = s.trackW * T;
     L.trackH = s.zF * T;
-    L.hullH = bp.upH * T;
-    L.glacis = bp.aUFP;
-    L.sideSlope = bp.aSide;
-    L.rearSlope = bp.aRear;
-    L.lfp = bp.aLFP;
-    L.rearL = bp.aRearL;
-    L.superstructure = bp.aSide < 15;
+    L.hullH = std::max(0.05f, s.zR - s.zF) * T;
+    L.superstructure = true;
+    L.mesh = buildBodyMesh(d, s);
+    L.turretX = bp.tx / len;
     if (d.kind == DK_HALFTRACK) {
         L.kind = LK_HALFTRACK;
         L.paint = de ? (gun >= 3 ? PT_DUNKELGELB : PT_GREY) : PT_GREEN;
         L.muzzleBrake = de && gun >= 4;
-        L.turretX = bp.tx / std::max(0.1f, bp.len);
         seats(true);
         return L;
     }
-    L.wheels = std::clamp(d.roadWheels, 3, 9);
-    if (d.susp == SU_LEAF) L.wheelStyle = WS_BOGIE;
-    else if (d.susp == SU_CHRISTIE) L.wheelStyle = WS_CHRISTIE;
-    else L.wheelStyle = (bp.len > 5.8f && L.wheels >= 7) ? WS_INTERLEAVED : WS_TORSION;
-    L.returnRollers = L.wheelStyle == WS_BOGIE || L.wheelStyle == WS_TORSION;
-    if (bp.turret == TB_NONE) { L.turret = TS_NONE; L.casemate = true; }
+    L.wheels = std::clamp(d.roadWheels, 1, 16);
+    L.wheelStyle = std::clamp(d.wheelStyle, 0, 3);
+    L.rollers = std::clamp(d.rollers, 0, 6);
+    L.returnRollers = L.rollers > 0;
+    {
+        std::vector<float> wx;
+        wheelPositions(d, s, wx);
+        L.nwx = std::min(16, (int)wx.size());
+        for (int i = 0; i < L.nwx; i++) L.wx[i] = wx[i] * T;
+    }
+    if (!s.turret) { L.turret = TS_NONE; L.casemate = true; }
     else {
         L.turret = bp.turret == TB_CAST ? TS_BP_CAST : TS_BP_WELDED;
-        L.turretX = bp.tx / std::max(0.1f, bp.len);
-        L.tLen = bp.tLen * T; L.tWid = bp.tWid * T; L.tH = bp.tH * T;
-        L.aTF = bp.aTF; L.aTS = bp.aTS; L.aTR = bp.aTR;
-        L.turretS = bp.tWid / 1.75f;
+        L.tLen = (s.tx1 - s.tx0) * T; L.tWid = 2 * s.tw * T; L.tH = s.tH * T;
+        L.turretS = 2 * s.tw / 1.75f;
     }
-    if (bp.openTop) L.turretX = bp.tx / std::max(0.1f, bp.len);
     L.cupola = false;
-    for (auto& p : bp.parts) if (p.type == PA_COMMANDER && partInTurret(d, p)) L.cupola = true;
+    for (auto& p : bp.parts) if (p.type == PA_COMMANDER && partInTurretS(d, s, p)) L.cupola = true;
     L.muzzleBrake = de ? gun >= 4 : gun >= 5;
-    float wgt = bp.len * s.W;
+    float wgt = len * s.W;
     L.paint = de ? ((wgt < 11 && gun < 4) ? PT_GREY : PT_DUNKELGELB) : PT_GREEN;
     seats(false);
     return L;
 }
 
+
 // ---------------------------------------------------------------- presets
+// outlines, wheels and rollers from the simple numbers of a preset
+static void finishShape(Design& d) {
+    shapeFromParams(d.bp, d.kind == DK_HALFTRACK ? 0.28f : trackWidthM(d.tracks));
+    if (d.susp == SU_LEAF) d.wheelStyle = WS_BOGIE;
+    else if (d.susp == SU_CHRISTIE) d.wheelStyle = WS_CHRISTIE;
+    else d.wheelStyle = (d.bp.len > 5.8f && d.roadWheels >= 7) ? WS_INTERLEAVED : WS_TORSION;
+    d.rollers = d.wheelStyle == WS_BOGIE ? 4 : (d.wheelStyle == WS_TORSION ? 3 : 0);
+    d.wheelX.clear();
+}
 static void addParts(Design& d, std::initializer_list<int> types, bool frontDrive) {
+    finishShape(d);
     d.bp.parts.clear();
     for (int t : types) {
         Part p;
@@ -997,6 +1019,7 @@ std::vector<VPart> enemyParts(int e, Faction ef, HullShape& shape) {
         float s = L.turretS;
         b.tLen = 1.95f * s + 0.15f; b.tWid = 1.75f * s + 0.1f; b.tH = 0.7f * s + 0.1f; b.aTF = 5; b.aTS = 5; b.aTR = 5;
         b.tx = L.turretX * b.len;
+        shapeFromParams(b, trackWidthM(d.tracks));
         bool de = ef == F_GERMANY;
         std::vector<int> types = {PA_TRANSMISSION, PA_ENGINE, PA_DRIVER, PA_GUNNER, PA_FUEL};
         if (e != E_ARMCAR || de) types.push_back(PA_COMMANDER);

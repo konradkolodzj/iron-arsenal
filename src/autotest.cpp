@@ -709,7 +709,7 @@ void runDuel(App& a, const char* dirC, Faction pf) {
         {"3 PaK IV + 5 squads vs 3 T-34/Pz III + 5 inf", [&](Game& g) { atguns(g, 3, 4, 44); squads(g, 5, 46); for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); for (int i = 0; i < 5; i++) addEnemy(g, E_INF, 61, 16.0f + i * 1.5f); }},
         {"3 Pz III-ish tanks vs 3 T-34/76", [&](Game& g) { for (int i = 0; i < 3; i++) { g.spawnVehicle(g.designs[3], 44, 16.0f + i * 3); g.units.back().hasMove = false; }
              for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); }},
-        {"3 medium tanks (gun IV, 60mm) vs 3 T-34/76", [&](Game& g) { Design d = g.designs[3]; d.gun = 4; d.bp.thick[PL_UFP] = 60; d.bp.thick[PL_TF] = 60; d.bp.turret = TB_CAST;
+        {"3 medium tanks (gun IV, 60mm) vs 3 T-34/76", [&](Game& g) { Design d = g.designs[3]; d.gun = 4; setRoleThick(d, PL_UFP, 60); setRoleThick(d, PL_TF, 60); d.bp.turret = TB_CAST;
              for (int i = 0; i < 3; i++) { g.spawnVehicle(d, 44, 16.0f + i * 3); g.units.back().hasMove = false; }
              for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); }},
         {"5 PaK IV + 6 squads (trenches) vs 2 heavy+2 med2+6 inf", [&](Game& g) {
@@ -759,6 +759,152 @@ void runDuel(App& a, const char* dirC, Faction pf) {
 }
 
 // ================================================================ model gallery
+// a tank the old sliders could not make: a stepped nose, bevelled sponsons, a bustle turret,
+// Christie wheels on torsion bars put where we like
+static Design freeFormTank() {
+    Design d = presetDesign(3, F_GERMANY);
+    d.name = "Free-form test";
+    d.bp.hull.side = {{-2.6f, 0.45f, 20}, {2.2f, 0.45f, 45}, {2.75f, 0.95f, 60}, {2.75f, 1.15f, 80},
+                      {1.6f, 1.75f, 20}, {-2.2f, 1.75f, 40}, {-2.7f, 1.25f, 30}, {-2.7f, 0.8f, 25}};
+    d.bp.hull.cross = {{0.85f, 0.45f, 30}, {0.85f, 1.0f, 15}, {1.45f, 1.0f, 45}, {1.45f, 1.3f, 45}, {1.3f, 1.45f, 45}, {1.3f, 1.75f, 0}};
+    d.bp.tur.side = {{-0.8f, 0, 0}, {0.9f, 0, 80}, {1.0f, 0.35f, 80}, {0.75f, 0.75f, 20}, {-0.9f, 0.75f, 40}, {-1.3f, 0.6f, 30}, {-1.1f, 0.25f, 30}};
+    d.bp.tur.cross = {{0.95f, 0, 50}, {0.8f, 0.75f, 0}};
+    fixBody(d.bp.hull);
+    fixBody(d.bp.tur);
+    d.bp.turret = TB_WELDED;
+    d.bp.tx = -0.2f;
+    d.bp.trackH = 1.0f;
+    d.susp = SU_TORSION;
+    d.wheelStyle = WS_CHRISTIE;
+    d.roadWheels = 5;
+    d.rollers = 0;
+    d.gun = 4;
+    HullShape S = hullShape(d);
+    autoWheelX(d.wheelStyle, d.roadWheels, S.xT, S.xN, S.zF, d.wheelX);
+    if (d.wheelX.size() > 1) d.wheelX[1] += 0.12f; // not evenly spaced, on purpose
+    autoLayout(d);
+    return d;
+}
+
+// driving the Design Bureau with a made-up mouse
+// a copy: the list is rebuilt every frame
+struct Probe { bool ok = false; float x = 0, y = 0; explicit operator bool() const { return ok; } };
+static Probe probe(int kind, int body, int prof, int idx, bool mirror = false) {
+    for (auto& p : g_designerProbe)
+        if (p.kind == kind && p.body == body && p.prof == prof && p.idx == idx && p.mirror == mirror) return {true, p.x, p.y};
+    return {};
+}
+static void fakeFrames(App& a, GLFWwindow* win, Batch& batch, int n) {
+    for (int i = 0; i < n; i++) frame(a, win, batch, 1 / 60.0f, false);
+}
+static void fakeDrag(App& a, GLFWwindow* win, Batch& batch, float x0, float y0, float x1, float y1, int button = 0) {
+    g_fakeMouse.on = true;
+    g_fakeMouse.x = x0; g_fakeMouse.y = y0;
+    fakeFrames(a, win, batch, 2);
+    g_fakeMouse.down[button] = true;
+    fakeFrames(a, win, batch, 2);
+    for (int i = 1; i <= 8; i++) {
+        g_fakeMouse.x = x0 + (x1 - x0) * i / 8; g_fakeMouse.y = y0 + (y1 - y0) * i / 8;
+        fakeFrames(a, win, batch, 1);
+    }
+    g_fakeMouse.down[button] = false;
+    fakeFrames(a, win, batch, 2);
+}
+static void fakeClick(App& a, GLFWwindow* win, Batch& batch, float x, float y, int button = 0) { fakeDrag(a, win, batch, x, y, x, y, button); }
+
+static void runEditTest(App& a, GLFWwindow* win, Batch& batch, const std::string& dir) {
+    Game& g = a.g;
+    a.designSel = (int)g.designs.size() - 1; // the free-form tank
+    a.pvXray = false;
+    fakeFrames(a, win, batch, 3);
+    Design& d = g.designs[a.designSel];
+    int fails = 0;
+    auto check = [&](bool ok, const char* what) { LOGF("  %s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; };
+    LOGF("== design bureau editing (made-up mouse)\n");
+    // 1. drag the roof's front corner forward
+    if (Probe pp = probe(1 /*G_CORNER*/, 0, 0, 4)) {
+        float u0 = d.bp.hull.side[4].u;
+        fakeDrag(a, win, batch, pp.x, pp.y, pp.x + 30, pp.y);
+        LOGF("    roof corner x %.2f -> %.2f\n", u0, d.bp.hull.side[4].u);
+        check(d.bp.hull.side[4].u > u0 + 0.2f, "drag a hull corner");
+    } else check(false, "hull corner 4 on screen");
+    // 2. drag the dot on the belly up: a new corner (a notch)
+    if (Probe pp = probe(2 /*G_MID*/, 0, 0, 0)) {
+        size_t n0 = d.bp.hull.side.size();
+        fakeDrag(a, win, batch, pp.x, pp.y, pp.x, pp.y - 12);
+        LOGF("    outline corners %d -> %d\n", (int)n0, (int)d.bp.hull.side.size());
+        check(d.bp.hull.side.size() == n0 + 1 && d.bp.hull.side[1].v > 0.5f, "drag a plate's dot: new corner");
+        // 3. right-click it away
+        if (Probe qq = probe(1, 0, 0, 1)) {
+            fakeClick(a, win, batch, qq.x, qq.y, 1);
+            check(d.bp.hull.side.size() == n0, "right-click removes the corner");
+        } else check(false, "new corner on screen");
+    } else check(false, "belly dot on screen");
+    // 4. a click on a dot only selects the plate
+    if (Probe pp = probe(2, 0, 0, 3)) {
+        size_t n0 = d.bp.hull.side.size();
+        fakeClick(a, win, batch, pp.x, pp.y);
+        check(d.bp.hull.side.size() == n0 && g_designerSel[0] == 0 && g_designerSel[1] == 0 && g_designerSel[2] == 3, "click a plate: selected, no corner added");
+        shot(a, win, batch, dir, "e1_plate_selected.png");
+    } else check(false, "front plate dot on screen");
+    // 5. slide a road wheel
+    if (Probe pp = probe(3 /*G_WHEEL*/, 0, 0, 0)) {
+        float x0 = d.wheelX.empty() ? 0 : d.wheelX[0];
+        fakeDrag(a, win, batch, pp.x, pp.y, pp.x + 18, pp.y);
+        LOGF("    wheel 0 x %.2f -> %.2f (%d wheels)\n", x0, d.wheelX.empty() ? 0.0f : d.wheelX[0], (int)d.wheelX.size());
+        check(!d.wheelX.empty() && d.wheelX[0] > x0 + 0.1f, "drag a road wheel");
+        // and remove one
+        int n0 = d.roadWheels;
+        fakeClick(a, win, batch, pp.x + 18, pp.y, 1);
+        check(d.roadWheels == n0 - 1 && (int)d.wheelX.size() == d.roadWheels, "right-click removes a road wheel");
+    } else check(false, "road wheel on screen");
+    // 6. the cross-section: push the sponson out
+    if (Probe pp = probe(1, 0, 1, 2)) {
+        float u0 = d.bp.hull.cross[2].u;
+        fakeDrag(a, win, batch, pp.x, pp.y, pp.x + 10, pp.y);
+        LOGF("    sponson half width %.2f -> %.2f\n", u0, d.bp.hull.cross[2].u);
+        check(d.bp.hull.cross[2].u > u0, "drag a cross-section corner");
+    } else check(false, "cross corner on screen");
+    // 7. an impossible move is refused: the nose corner dragged through the hull to the rear
+    if (Probe pp = probe(1, 0, 0, 2)) {
+        Probe r = probe(1, 0, 0, 6);
+        float tx = r ? r.x - 40 : pp.x - 400;
+        fakeDrag(a, win, batch, pp.x, pp.y, tx, pp.y);
+        check(outlineSimple(d.bp.hull.side), "outline still simple after a crossing drag");
+        LOGF("    message: %s\n", g_designerMsg.c_str());
+        check(!g_designerMsg.empty(), "the refusal is explained");
+    } else check(false, "nose corner on screen");
+    // 8. zoom with the wheel over the side view
+    if (Probe pp = probe(1, 0, 0, 3)) {
+        g_fakeMouse.x = pp.x; g_fakeMouse.y = pp.y;
+        fakeFrames(a, win, batch, 2);
+        for (int i = 0; i < 4; i++) { g_fakeMouse.wheel = 1; fakeFrames(a, win, batch, 2); }
+        Probe qq = probe(1, 0, 0, 3);
+        check(qq && std::fabs(qq.x - pp.x) < 3 && std::fabs(qq.y - pp.y) < 3, "zoom keeps the point under the mouse");
+        shot(a, win, batch, dir, "e2_zoomed.png");
+        for (int i = 0; i < 4; i++) { g_fakeMouse.wheel = -1; fakeFrames(a, win, batch, 2); }
+    }
+    DesignStats st = computeStats(d, g.tech, g.faction);
+    LOGF("    after editing: %d corners, %d wheels, %.1f t, errors: %s\n", (int)d.bp.hull.side.size(), d.roadWheels, st.weight,
+         st.errors.empty() ? "none" : st.errors[0].c_str());
+    shot(a, win, batch, dir, "e3_after_edits.png");
+    // the other tabs of the right panel (where they sit at 1600x900)
+    a.designSel = (int)g.designs.size() - 2; // a clean preset
+    fakeFrames(a, win, batch, 2);
+    struct Tab { float x; const char* name; };
+    Tab tabs[] = {{1228, "e4_vehicle_tab.png"}, {1285, "e5_stats_tab.png"}, {1340, "e6_armour_tab.png"}};
+    for (auto& t : tabs) {
+        fakeClick(a, win, batch, t.x * g_ui, 92 * g_ui);
+        g_fakeMouse.x = 10; g_fakeMouse.y = 450;
+        fakeFrames(a, win, batch, 2);
+        shot(a, win, batch, dir, t.name);
+    }
+    fakeClick(a, win, batch, 1161 * g_ui, 92 * g_ui);
+    g_fakeMouse = FakeMouse{};
+    fakeFrames(a, win, batch, 2);
+    LOGF("== editing: %d failures\n", fails);
+}
+
 // `iron_arsenal --gallery <dir>`: every vehicle, gun, soldier pose and the train at close range.
 void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     std::string dir = dirC;
@@ -781,6 +927,46 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
                 for (int k = 1; k < I_COUNT; k++) if (s.bom[k]) LOGF(" %s=%d", ITEMS[k].name, s.bom[k]);
                 LOGF("\n");
             }
+        // balance: the same box, upright plates vs sloped front and rear
+        auto line = [&](const char* tag, const Design& d) {
+            DesignStats s = computeStats(d, all, F_GERMANY);
+            LOGF("%-26s %5.1f t  speed %.2f  build %3ds  money %3d  hull %2d plate %2d  front LOS %3d  side %3d  ride x%.2f  move acc %.2f  susp %.2f  cover %.2f  wheels %d  %s\n",
+                 tag, s.weight, s.speed, (int)s.buildTime, s.moneyCost, s.bom[I_HULL], s.bom[I_PLATE], (int)s.armorF, (int)s.armorS, s.rideK,
+                 s.moveAcc, s.suspLoad, s.arm.wheelCover, s.bom[I_WHEEL], s.errors.empty() ? "ok" : s.errors[0].c_str());
+        };
+        {
+            Design box = presetDesign(3, F_GERMANY);
+            box.bp.hull.side = {{-2.5f, 0.45f, 20}, {2.5f, 0.45f, 50}, {2.5f, 1.75f, 20}, {-2.5f, 1.75f, 30}};
+            box.bp.hull.cross = {{1.0f, 0.45f, 30}, {1.0f, 1.05f, 15}, {1.4f, 1.05f, 30}, {1.4f, 1.75f, 0}};
+            fixBody(box.bp.hull);
+            box.bp.trackH = 1.05f;
+            box.bp.tx = 0;
+            box.wheelX.clear();
+            autoLayout(box);
+            line("box, upright plates", box);
+            Design sl = box;
+            sl.bp.hull.side = {{-2.5f, 0.45f, 20}, {2.5f, 0.45f, 50}, {1.2f, 1.75f, 20}, {-1.9f, 1.75f, 30}};
+            sl.bp.tx = -0.3f;
+            fixBody(sl.bp.hull);
+            autoLayout(sl);
+            line("box, front 45 rear 41 deg", sl);
+            Design st = box;
+            st.bp.hull.side = {{-2.5f, 0.45f, 20}, {2.5f, 0.45f, 50}, {2.5f, 0.9f, 50}, {2.2f, 1.3f, 50}, {2.2f, 1.75f, 20}, {-2.5f, 1.75f, 30}};
+            fixBody(st.bp.hull);
+            autoLayout(st);
+            line("box, stepped nose", st);
+            // balance: road wheels. More should be worth something, but not free
+            for (int style = 0; style < 4; style++)
+                for (int n : {3, 4, 5, 6, 8, 10}) {
+                    Design w = presetDesign(3, F_GERMANY);
+                    w.wheelStyle = style; w.roadWheels = n; w.wheelX.clear();
+                    char tag[64];
+                    static const char* sn[4] = {"bogie", "christie", "plain", "interleaved"};
+                    snprintf(tag, sizeof tag, "%s x%d", sn[style], n);
+                    line(tag, w);
+                }
+            line("free-form test", freeFormTank());
+        }
         Tech start;
         for (int f = 0; f < 2; f++) {
             auto v = defaultDesigns((Faction)f);
@@ -827,6 +1013,8 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
         g.spawnVehicle(s, 60.4f, 32); Unit& w = g.units.back(); w.x = 60.4f; w.y = 32; w.facing = w.turret = 0.35f; w.hasMove = false;
         Design t2 = g.designs[2]; t2.gun = 4;
         g.spawnVehicle(t2, 62.6f, 32); Unit& h = g.units.back(); h.x = 62.6f; h.y = 32; h.facing = h.turret = 0.35f; h.hasMove = false;
+        Design ff = freeFormTank();
+        g.spawnVehicle(ff, 60.5f, 40); Unit& q = g.units.back(); q.x = 60.5f; q.y = 40; q.facing = 0.35f; q.turret = 0.9f; q.hasMove = false;
         // towed gun behind a truck, a wreck
         Design p = g.designs[0]; p.gun = 4;
         g.spawnVehicle(p, 65, 32); Unit& tw = g.units.back(); tw.x = 65.5f; tw.y = 32; tw.facing = tw.turret = 0.35f; tw.towed = true; tw.moving = true; tw.hasMove = false;
@@ -853,7 +1041,8 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     g.updateTroops(0); // place every man of every squad
     struct View { const char* name; float x, y, zoom; };
     View views[] = {{"g1_soviet.png", 60.5f, 20, 2.6f}, {"g2_german.png", 60.5f, 24, 2.6f}, {"g3_guns.png", 60.5f, 28, 2.6f},
-                    {"g4_mixed.png", 62, 32, 2.4f}, {"g5_infantry.png", 61, 36, 4.0f}, {"g6_closeup.png", 63, 24, 4.0f}};
+                    {"g4_mixed.png", 62, 32, 2.4f}, {"g5_infantry.png", 61, 36, 4.0f}, {"g6_closeup.png", 63, 24, 4.0f},
+                    {"g9_freeform.png", 60.5f, 40, 5.0f}};
     for (auto& v : views) {
         a.cam.zoom = v.zoom;
         a.cam.centerOn(v.x, v.y);
@@ -873,14 +1062,17 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     // the Design Bureau with a tank, a casemate, a half-track and an AT gun
     g.designs.push_back(presetDesign(3, F_USSR));
     g.designs.push_back(presetDesign(5, F_GERMANY));
+    g.designs.push_back(freeFormTank());
     a.showDesign = true;
     struct DShot { int sel; const char* name; };
-    DShot ds[] = {{3, "d1_medium.png"}, {(int)g.designs.size() - 2, "d2_t34.png"}, {4, "d3_casemate.png"},
-                  {2, "d4_halftrack.png"}, {0, "d5_atgun.png"}, {(int)g.designs.size() - 1, "d6_heavy.png"}};
+    DShot ds[] = {{3, "d1_medium.png"}, {(int)g.designs.size() - 3, "d2_t34.png"}, {4, "d3_casemate.png"},
+                  {2, "d4_halftrack.png"}, {0, "d5_atgun.png"}, {(int)g.designs.size() - 2, "d6_heavy.png"},
+                  {(int)g.designs.size() - 1, "d7_freeform.png"}};
     for (auto& s : ds) {
         a.designSel = s.sel;
         shot(a, win, batch, dir, s.name);
     }
+    runEditTest(a, win, batch, dir);
     // the UI at other window sizes (it scales with the window)
     struct WS { int w, h; const char* name; };
     WS sizes[] = {{1280, 720, "s1_1280x720.png"}, {1920, 1080, "s2_1920x1080.png"}};

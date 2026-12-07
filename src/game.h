@@ -140,6 +140,10 @@ struct Unit {
     bool hasShape = false;
     int crewTotal = 0, crewAlive = 0;
     bool immobile = false; // engine / transmission / driver out
+    int wheels = 0;        // road wheels per side (designed tanks)
+    int wheelsLost[2] = {0, 0};
+    bool trackOut = false; // too many road wheels shot off: immobilised
+    float moveAcc = 0.55f; // hit chance kept while moving
     bool gunOut = false;   // nobody left to fire the main gun
     bool twinMG = false;   // coaxial + bow MG
     float burnT = 0;       // on fire

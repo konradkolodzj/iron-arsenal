@@ -141,12 +141,32 @@ ready, then AT guns. Each repelled wave unlocks tech (bigger guns, half-tracks, 
 torsion bars, cast turrets, wide tracks).
 - **Design Bureau (a small CAD editor).** Every tank, half-track and AT gun is a blueprint you edit in
   three orthographic views (side, front, top) and a live 3D view (x-ray shows the parts inside).
-  - **Shape the hull and turret** by dragging the square handles: length, width, the height of the lower
-    and upper hull, the turret's position, size and height. Tick *Snap* for round numbers.
-  - **Every plate is separate**: click a coloured edge to select it (upper and lower front plate, upper
-    and lower side, upper and lower rear, roof, floor, turret front/side/rear/roof), then set its
-    thickness and its slope. Dragging a plate's corner handle tilts it too. The colour shows the
-    thickness (thin = red, thick = green) and each plate is labelled `mm/angle`.
+  - **The hull and turret are free-form.** The SIDE view edits their side outline, the FRONT view their
+    cross-section (mirrored left and right; a step in it makes sponsons over the tracks, a bevel a
+    chamfered edge). The solid is everything inside the outline, as wide as the cross-section at that height.
+    - Drag a white corner to move it. A move that would make plates cross is refused (the status line says why).
+    - Drag the small dot in the middle of a plate to add a corner there (or double-click the plate),
+      as many as you like: stepped noses, notches, bustles, undercuts, any number of facets.
+    - Right-click a corner to remove it.
+    - Mouse wheel zooms the drawings at the cursor, the middle button pans them, *Fit* resets them.
+      Tick *Snap* for 5 cm steps. The Vehicle tab also has sliders that scale the hull and turret.
+  - **Every plate is separate**: click a coloured edge (or its dot) to select it, then set its thickness
+    and its slope (from upright). The colour shows the thickness (thin = red, thick = green) and each plate
+    is labelled `mm/angle`. *Same thickness for every …* copies it to the plates doing the same job.
+  - **Running gear**: any road wheels on any springs: small bogie pairs, big Christie wheels, medium
+    wheels or interleaved wheels, 2 to 12 a side, plus 0 to 6 return rollers. Drag a wheel along the hull to
+    place it, right-click to remove it, *+ wheel*/*- wheel* and *Space the wheels evenly* in the Vehicle tab.
+    The diamond sets the track height; the round knob sets the gun height (or tick *Automatic gun height*).
+  - **What things cost.** Upright and flat plates are plain rolled plate. A sloped plate needs bevelled
+    edges and angled welds: up to 3× the hull-section work per tonne, plus build time and money that grow
+    with its size. Every plate past a simple box adds welding too, but a cast turret costs the same
+    whatever its shape. The bottom line of the Design Bureau shows the resources one vehicle needs,
+    with build time and money, on the right next to *Ready for production* (hover it for HQ stock).
+  - **Road wheels are worth more than the minimum.** Each wheel carries part of the weight: more wheels mean
+    a smoother ride (faster over ground, much steadier aim on the move, 50–70% of standing accuracy),
+    and more of the lower hull hidden behind steel wheels (shells that hit a wheel meet +14 to +30 mm).
+    A wheel can be shot off; lose 40% of one side's wheels and the track comes off. But every wheel adds
+    weight and parts, so past 6–8 a side the extra weight starts to slow the tank down.
   - **Seats and modules**: drag driver, gunner, loader, commander, radio operator/bow MG, passenger
     seats, engine, transmission, fuel tanks, ammo racks and the radio set from the palette into any view,
     or click one to drop it in the nearest free spot. Drag to move, right-click to remove, Ctrl+Z undoes.
@@ -211,7 +231,9 @@ All of these write a log (and some screenshots) into `<dir>`:
 - `iron_arsenal --duel <dir> [su]`: 13 combat scenarios × 12 trials each, reporting win rates and how many
   hits on armour penetrated, ricocheted or failed to penetrate (combat balance; `su` plays the Soviet side).
 - `iron_arsenal --gallery <dir>`: close-up screenshots of every vehicle, gun, soldier pose, the train and the
-  Design Bureau, plus a check of every preset design (weight, speed, errors) in `gallery.log`.
+  Design Bureau, plus a check of every preset design (weight, speed, errors) in `gallery.log`, a cost
+  comparison of upright and sloped plates and of every wheel type and count, and a scripted editing session
+  in the Design Bureau with a made-up mouse (drag, add and remove corners, wheels, zoom).
 - `iron_arsenal --playtest <dir> [su]`: a bot plays a whole game as Germany (or the Soviet Union with `su`)
   with a sensible build order and logs economy, production and every wave. Both factions currently
   survive 14 waves or more: riflemen in trenches hold waves 1–2, AT rifles waves 3–4, and AT guns arrive around

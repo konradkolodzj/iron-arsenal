@@ -84,6 +84,8 @@ void Game::spawnVehicle(const Design& d, float x, float y) {
     u.men = u.maxMen = s.crew;
     u.reloadK = s.reloadK; u.accK = s.accK; u.scanK = s.scanK;
     u.cover = s.cover;
+    u.wheels = d.kind == DK_TANK ? s.wheels : 0;
+    u.moveAcc = s.moveAcc;
     if (u.kind == UK_VEHICLE) {
         u.parts = s.parts;
         u.shape = s.shape;
@@ -167,7 +169,7 @@ void Game::refreshCrew(Unit& u) {
         if (isCrew(p.type)) alive++;
     }
     u.crewAlive = alive;
-    u.immobile = !drv || !eng || !trans;
+    u.immobile = !drv || !eng || !trans || u.trackOut;
     u.gunOut = !gnr;
     u.reloadK = (!ldr && u.gunTier >= 2) ? 1.7f : 1.0f;
     if (ready) u.reloadK *= 0.85f;
@@ -302,6 +304,82 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
         }
         return;
     }
+    // designed vehicles: every plate is its own target. A shell lands on a plate in proportion to the area it
+    // shows the gun; the angle between the shell and that plate's normal is the impact angle.
+    const ArmorFace* hitFace = nullptr;
+    ImpactResult faceR;
+    bool wheelHit = false;
+    float hx = 0, hy = 0, hz = 0, sdx = 0, sdy = 0;
+    if (t.arm.faces && !t.arm.faces->empty()) {
+        const auto& F = *t.arm.faces;
+        float wx = t.x - src.x, wy = t.y - src.y, wl = std::max(0.01f, std::hypot(wx, wy));
+        wx /= wl; wy /= wl;
+        float cf = std::cos(-t.facing), sf = std::sin(-t.facing);
+        sdx = wx * cf - wy * sf; sdy = wx * sf + wy * cf; // shell direction, hull frame
+        float rel = t.turret - t.facing, cr = std::cos(-rel), sr = std::sin(-rel);
+        float tdx = sdx * cr - sdy * sr, tdy = sdx * sr + sdy * cr; // turret frame
+        float tot = 0;
+        for (auto& f : F) {
+            float c = f.turret ? -(f.nx * tdx + f.ny * tdy) : -(f.nx * sdx + f.ny * sdy);
+            if (c > 0.02f) tot += f.area * c;
+        }
+        float pick = frand(rng, 0, tot), cosE = 1;
+        for (auto& f : F) {
+            float c = f.turret ? -(f.nx * tdx + f.ny * tdy) : -(f.nx * sdx + f.ny * sdy);
+            if (c <= 0.02f) continue;
+            hitFace = &f;
+            cosE = c;
+            pick -= f.area * c;
+            if (pick <= 0) break;
+        }
+        if (hitFace) {
+            // where on the plate: a random point of its triangles, by area
+            const auto& tr = hitFace->tri;
+            float atot = 0;
+            for (size_t i = 0; i + 8 < tr.size(); i += 9) {
+                float ux = tr[i + 3] - tr[i], uy = tr[i + 4] - tr[i + 1], uz = tr[i + 5] - tr[i + 2];
+                float vx = tr[i + 6] - tr[i], vy = tr[i + 7] - tr[i + 1], vz = tr[i + 8] - tr[i + 2];
+                atot += std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) + (uz * vx - ux * vz) * (uz * vx - ux * vz) + (ux * vy - uy * vx) * (ux * vy - uy * vx));
+            }
+            float ap = frand(rng, 0, atot);
+            for (size_t i = 0; i + 8 < tr.size(); i += 9) {
+                float ux = tr[i + 3] - tr[i], uy = tr[i + 4] - tr[i + 1], uz = tr[i + 5] - tr[i + 2];
+                float vx = tr[i + 6] - tr[i], vy = tr[i + 7] - tr[i + 1], vz = tr[i + 8] - tr[i + 2];
+                ap -= std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) + (uz * vx - ux * vz) * (uz * vx - ux * vz) + (ux * vy - uy * vx) * (ux * vy - uy * vx));
+                if (ap <= 0 || i + 17 >= tr.size()) {
+                    float a = frand(rng, 0, 1), b = frand(rng, 0, 1);
+                    if (a + b > 1) { a = 1 - a; b = 1 - b; }
+                    hx = tr[i] + ux * a + vx * b; hy = tr[i + 1] + uy * a + vy * b; hz = tr[i + 2] + uz * a + vz * b;
+                    break;
+                }
+            }
+            if (hitFace->turret) { // turret frame -> hull frame
+                float c = std::cos(rel), sn = std::sin(rel);
+                float lx = hx, ly = hy;
+                hx = t.shape.tx + lx * c - ly * sn;
+                hy = lx * sn + ly * c;
+            }
+            Plate pl{hitFace->t, std::acos(std::clamp(cosE, 0.0f, 1.0f)) * 180 / PI_F};
+            if (hitFace->low) { // behind the running gear: track links, and maybe a road wheel first
+                pl.t += 8;
+                if (frand(rng, 0, 1) < t.arm.wheelCover) { pl.t += t.arm.wheelArmor; wheelHit = true; }
+            }
+            ImpactResult r = resolveImpact(W, pl, 0, dist, frand(rng, 0, 1), frand(rng, 0.93f, 1.07f));
+            if (wheelHit && t.wheels > 0 && (r.pen || W.caliber >= 37) && frand(rng, 0, 1) < 0.55f) {
+                int sd = hitFace->ny > 0 ? 0 : 1;
+                t.wheelsLost[sd]++;
+                t.speed *= 0.94f;
+                bool loud = w >= W_ATRIFLE;
+                if (t.wheels - t.wheelsLost[sd] < (int)std::ceil(t.wheels * 0.6f) && !t.trackOut) {
+                    t.trackOut = true;
+                    refreshCrew(t);
+                    if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.4f, "Track thrown - immobilised!", Color(1, 0.7f, 0.4f)});
+                    g_moduleHits[src.team & 1][3]++;
+                } else if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.2f, "Road wheel shot off", Color(1, 0.75f, 0.5f)});
+            }
+            faceR = r;
+        }
+    }
     // War Thunder-style armour: the face the shell strikes (weighted by the area that face presents), then
     // upper hull, lower hull or turret by their projected areas, then the compound angle of that plate
     float relH = angDiff(t.facing, toSrc); // > 0: the shooter is on the vehicle's left
@@ -332,8 +410,8 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
             if (face == 1 && t.look.kind == LK_TANK) p.t += 10; // road wheels and track links soak up some of it
         }
     }
-    if (p.t <= 0) p = face == 0 ? t.arm.hf : t.arm.hs; // data without lower plates
-    ImpactResult r = resolveImpact(W, p, horiz * 180 / PI_F, dist, frand(rng, 0, 1), frand(rng, 0.93f, 1.07f));
+    if (p.t <= 0 && !hitFace) p = face == 0 ? t.arm.hf : t.arm.hs; // data without lower plates
+    ImpactResult r = hitFace ? faceR : resolveImpact(W, p, horiz * 180 / PI_F, dist, frand(rng, 0, 1), frand(rng, 0.93f, 1.07f));
     bool loud = w >= W_ATRIFLE;
     g_armourHits[src.team & 1][r.pen ? 0 : (r.ricochet ? 1 : 2)]++;
     char buf[96];
@@ -364,12 +442,13 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
     bool detonated = false;
     if (t.hasShape) {
         const HullShape& S = t.shape;
-        float zLo = part == 0 ? S.zF : (part == 1 ? S.zB : S.zR), zHi = part == 0 ? S.zR : (part == 1 ? S.zF : S.tz1);
+        float zLo = part == 0 ? S.zF : (part == 1 ? S.zB : S.tz0), zHi = part == 0 ? S.zR : (part == 1 ? S.zF : S.tz1);
         float z = frand(rng, zLo, std::max(zLo + 0.01f, zHi));
         float ex, ey;
-        if (part == 2) {
-            float h = z - S.zR;
-            float fx = S.tx1 - S.tx - h * S.tanTF, rx = S.tx0 - S.tx + h * S.tanTR, hw = std::max(0.1f, S.tw - h * S.tanTS);
+        if (hitFace) { ex = hx; ey = hy; z = hz; }
+        else if (part == 2) {
+            float h = z - S.tz0;
+            float fx = S.tFrontAt(h), rx = S.tRearAt(h), hw = std::max(0.1f, S.tHalfWAt(h));
             float lx, ly;
             if (face == 0) { lx = fx; ly = frand(rng, -0.8f, 0.8f) * hw; }
             else if (face == 2) { lx = rx; ly = frand(rng, -0.8f, 0.8f) * hw; }
@@ -388,6 +467,7 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
         wx /= wl; wy /= wl;
         float cf = std::cos(-t.facing), sf = std::sin(-t.facing);
         float dx = wx * cf - wy * sf, dy = wx * sf + wy * cf, dz = -0.05f;
+        (void)sdx; (void)sdy;
         float run, rad, burstAt = 0, burstR = 0, kill, det, fire;
         switch (W.shell) {
             case SH_APHE: run = 0.9f; rad = 0.25f; burstAt = 0.9f; burstR = 1.1f; kill = 0.9f; det = 0.55f; fire = 0.5f; break;
@@ -473,7 +553,7 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
     float chance;
     if (tgt) {
         chance = W.acc * tgt->size * (1.0f - 0.45f * dist / W.range);
-        if (u.moving) chance *= 0.55f;
+        if (u.moving) chance *= u.kind == UK_VEHICLE ? u.moveAcc : 0.55f;
         if (tgt->moving) chance *= 0.85f;
         if (tgt->kind != UK_VEHICLE && inTrench(*this, tgt->x, tgt->y)) chance *= 0.4f;
         else if (tgt->kind == UK_INF) chance *= 1.0f - protection(*tgt, u.x, u.y);
