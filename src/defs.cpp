@@ -1,4 +1,5 @@
 #include "defs.h"
+#include "lang.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,98 +8,99 @@
 // ---------------------------------------------------------------- items
 const ItemInfo ITEMS[I_COUNT] = {
     {"-",              Color(0, 0, 0),            0,  0,  0},
-    {"Iron ore",       Color(0.55f, 0.32f, 0.25f), 1, 30,  0},
-    {"Coal",           Color(0.12f, 0.12f, 0.13f), 1, 30,  0},
-    {"Timber",         Color(0.62f, 0.45f, 0.24f), 1, 30,  0},
-    {"Rubber",         Color(0.20f, 0.20f, 0.30f), 3, 20,  1},
-    {"Steel ingot",    Color(0.70f, 0.72f, 0.76f), 0,  0,  2},
-    {"Steel plate",    Color(0.52f, 0.62f, 0.72f), 0,  0,  3},
-    {"Bent hull section", Color(0.38f, 0.48f, 0.60f), 0, 0, 6},
-    {"Turret casting", Color(0.86f, 0.52f, 0.22f), 0,  0, 13},
-    {"Track links",    Color(0.30f, 0.30f, 0.30f), 0,  0,  1},
-    {"Road wheel",     Color(0.15f, 0.15f, 0.15f), 0,  0, 3},
-    {"Mechanical parts", Color(0.90f, 0.80f, 0.30f), 0, 0, 3},
-    {"Engine",         Color(0.80f, 0.25f, 0.20f), 60, 2, 15},
-    {"Rifle barrel",   Color(0.55f, 0.55f, 0.60f), 0,  0,  3},
-    {"Rifle stock",    Color(0.75f, 0.55f, 0.30f), 0,  0,  0},
-    {"Rifle",          Color(0.45f, 0.30f, 0.15f), 0,  0, 4},
-    {"Machine gun",    Color(0.25f, 0.25f, 0.22f), 0,  0, 9},
-    {"AT rifle",       Color(0.35f, 0.40f, 0.25f), 0,  0, 12},
-    {"Gun I",          Color(0.60f, 0.85f, 0.60f), 70, 2, 12},
-    {"Gun II",         Color(0.40f, 0.80f, 0.50f), 110, 2, 15},
-    {"Gun III",        Color(0.30f, 0.70f, 0.80f), 150, 2, 21},
-    {"Gun IV",         Color(0.40f, 0.50f, 0.95f), 220, 2, 27},
-    {"Gun V",          Color(0.75f, 0.40f, 0.95f), 320, 2, 40},
+    {N_("Iron ore"),       Color(0.55f, 0.32f, 0.25f), 1, 30,  0},
+    {N_("Coal"),           Color(0.12f, 0.12f, 0.13f), 1, 30,  0},
+    {N_("Timber"),         Color(0.62f, 0.45f, 0.24f), 1, 30,  0},
+    {N_("Rubber"),         Color(0.20f, 0.20f, 0.30f), 3, 20,  1},
+    {N_("Steel ingot"),    Color(0.70f, 0.72f, 0.76f), 0,  0,  2},
+    {N_("Steel plate"),    Color(0.52f, 0.62f, 0.72f), 0,  0,  3},
+    {N_("Bent hull section"), Color(0.38f, 0.48f, 0.60f), 0, 0, 6},
+    {N_("Turret casting"), Color(0.86f, 0.52f, 0.22f), 0,  0, 13},
+    {N_("Track links"),    Color(0.30f, 0.30f, 0.30f), 0,  0,  1},
+    {N_("Road wheel"),     Color(0.15f, 0.15f, 0.15f), 0,  0, 3},
+    {N_("Mechanical parts"), Color(0.90f, 0.80f, 0.30f), 0, 0, 3},
+    {N_("Engine"),         Color(0.80f, 0.25f, 0.20f), 60, 2, 15},
+    {N_("Rifle barrel"),   Color(0.55f, 0.55f, 0.60f), 0,  0,  3},
+    {N_("Rifle stock"),    Color(0.75f, 0.55f, 0.30f), 0,  0,  0},
+    {N_("Rifle"),          Color(0.45f, 0.30f, 0.15f), 0,  0, 4},
+    {N_("Machine gun"),    Color(0.25f, 0.25f, 0.22f), 0,  0, 9},
+    {N_("AT rifle"),       Color(0.35f, 0.40f, 0.25f), 0,  0, 12},
+    {N_("Gun I"),          Color(0.60f, 0.85f, 0.60f), 70, 2, 12},
+    {N_("Gun II"),         Color(0.40f, 0.80f, 0.50f), 110, 2, 15},
+    {N_("Gun III"),        Color(0.30f, 0.70f, 0.80f), 150, 2, 21},
+    {N_("Gun IV"),         Color(0.40f, 0.50f, 0.95f), 220, 2, 27},
+    {N_("Gun V"),          Color(0.75f, 0.40f, 0.95f), 320, 2, 40},
 };
 
+// (translated: the name in the player's language)
 const char* itemName(int it, Faction f) {
-    if (it == I_RIFLE) return f == F_GERMANY ? "Kar98k carbine" : "Mosin M38 carbine";
-    if (it == I_MG) return f == F_GERMANY ? "MG 34" : "DP-27 MG";
-    if (it == I_ATRIFLE) return f == F_GERMANY ? "PzB 39 AT rifle" : "PTRD-41 AT rifle";
+    if (it == I_RIFLE) return f == F_GERMANY ? tr("Kar98k carbine") : tr("Mosin M38 carbine");
+    if (it == I_MG) return f == F_GERMANY ? "MG 34" : tr("DP-27 MG");
+    if (it == I_ATRIFLE) return f == F_GERMANY ? tr("PzB 39 AT rifle") : tr("PTRD-41 AT rifle");
     if (it >= I_GUN1 && it <= I_GUN5) return gunShort(it - I_GUN1 + 1, f);
-    return ITEMS[it].name;
+    return tr(ITEMS[it].name);
 }
 
 const char* currencyName(Faction f) { return f == F_GERMANY ? "RM" : "Rbl"; }
-const char* factionName(Faction f) { return f == F_GERMANY ? "Germany" : "Soviet Union"; }
+const char* factionName(Faction f) { return f == F_GERMANY ? tr("Germany") : tr("Soviet Union"); }
 
 // ---------------------------------------------------------------- buildings
 const BuildingDef BDEFS[B_COUNT] = {
     {"-", 1, 1, 0, 0, 0, Color(), 1, ""},
-    {"Headquarters & Armory", 3, 3, 0, 0, 1.6f, Color(0.55f, 0.50f, 0.42f), 2500,
-     "Your HQ. Belts leading in deliver goods into the armory stock (rifles, MGs... anything). Lose it and you lose the war."},
-    {"Conveyor belt", 1, 1, 2, 0, 0.05f, Color(0.25f, 0.25f, 0.27f), 40,
-     "Moves items. Drag to lay a line. Belts pointing into a machine feed it; belts leading away take its output."},
-    {"Inserter arm", 1, 1, 15, 0, 0.5f, Color(0.85f, 0.70f, 0.20f), 40,
-     "Grabs an item from behind it and drops it in front - only items the target can use. Pulls from belts or machine outputs."},
-    {"Unloading platform", 2, 2, 60, 0, 0.3f, Color(0.50f, 0.50f, 0.52f), 300,
-     "Must touch the railway. Pick which cargo it takes from arriving trains, then belts carry it away."},
-    {"Blast furnace", 2, 2, 300, 4, 1.8f, Color(0.45f, 0.28f, 0.22f), 400,
-     "Smelts iron ore with coal into steel ingots."},
-    {"Rolling mill", 2, 2, 250, 3, 1.0f, Color(0.35f, 0.42f, 0.50f), 350,
-     "Rolls steel ingots into steel plate."},
-    {"Bending press", 2, 2, 300, 3, 1.2f, Color(0.30f, 0.38f, 0.55f), 350,
-     "Bends plates into hull sections for chassis."},
-    {"Foundry", 3, 3, 500, 6, 1.4f, Color(0.55f, 0.35f, 0.18f), 500,
-     "Casts turrets and track links from steel."},
-    {"Machine shop", 2, 2, 200, 3, 1.0f, Color(0.45f, 0.45f, 0.35f), 300,
-     "Lathes: mechanical parts and rifle barrels."},
-    {"Woodshop", 2, 2, 100, 2, 0.9f, Color(0.55f, 0.42f, 0.25f), 250,
-     "Cuts timber into rifle stocks."},
-    {"Small arms workshop", 2, 2, 200, 3, 1.0f, Color(0.38f, 0.42f, 0.30f), 300,
-     "Assembles carbines, machine guns and AT rifles."},
-    {"Wheel shop", 2, 2, 200, 2, 0.9f, Color(0.25f, 0.25f, 0.28f), 300,
-     "Steel + rubber into road wheels."},
-    {"Engine works", 3, 3, 600, 6, 1.5f, Color(0.50f, 0.22f, 0.20f), 500,
-     "Builds engines from mechanical parts and steel."},
-    {"Gun works", 3, 3, 550, 6, 1.5f, Color(0.30f, 0.45f, 0.30f), 500,
-     "Bores and rifles gun barrels. Bigger calibres unlock as you survive attacks."},
-    {"Assembly hall", 4, 4, 750, 10, 2.0f, Color(0.42f, 0.44f, 0.40f), 800,
-     "Assembles one of your designs from parts. Finished vehicles roll out to the front."},
-    {"Trench", 1, 1, 25, 0, 0.0f, Color(0.35f, 0.28f, 0.18f), 999,
-     "Front line only. Infantry and AT guns inside take far fewer hits."},
+    {N_("Headquarters & Armory"), 3, 3, 0, 0, 1.6f, Color(0.55f, 0.50f, 0.42f), 2500,
+     N_("Your HQ. Belts leading in deliver goods into the armory stock (rifles, MGs... anything). Lose it and you lose the war.")},
+    {N_("Conveyor belt"), 1, 1, 2, 0, 0.05f, Color(0.25f, 0.25f, 0.27f), 40,
+     N_("Moves items. Drag to lay a line. Belts pointing into a machine feed it; belts leading away take its output.")},
+    {N_("Inserter arm"), 1, 1, 15, 0, 0.5f, Color(0.85f, 0.70f, 0.20f), 40,
+     N_("Grabs an item from behind it and drops it in front - only items the target can use. Pulls from belts or machine outputs.")},
+    {N_("Unloading platform"), 2, 2, 60, 0, 0.3f, Color(0.50f, 0.50f, 0.52f), 300,
+     N_("Must touch the railway. Pick which cargo it takes from arriving trains, then belts carry it away.")},
+    {N_("Blast furnace"), 2, 2, 300, 4, 1.8f, Color(0.45f, 0.28f, 0.22f), 400,
+     N_("Smelts iron ore with coal into steel ingots.")},
+    {N_("Rolling mill"), 2, 2, 250, 3, 1.0f, Color(0.35f, 0.42f, 0.50f), 350,
+     N_("Rolls steel ingots into steel plate.")},
+    {N_("Bending press"), 2, 2, 300, 3, 1.2f, Color(0.30f, 0.38f, 0.55f), 350,
+     N_("Bends plates into hull sections for chassis.")},
+    {N_("Foundry"), 3, 3, 500, 6, 1.4f, Color(0.55f, 0.35f, 0.18f), 500,
+     N_("Casts turrets and track links from steel.")},
+    {N_("Machine shop"), 2, 2, 200, 3, 1.0f, Color(0.45f, 0.45f, 0.35f), 300,
+     N_("Lathes: mechanical parts and rifle barrels.")},
+    {N_("Woodshop"), 2, 2, 100, 2, 0.9f, Color(0.55f, 0.42f, 0.25f), 250,
+     N_("Cuts timber into rifle stocks.")},
+    {N_("Small arms workshop"), 2, 2, 200, 3, 1.0f, Color(0.38f, 0.42f, 0.30f), 300,
+     N_("Assembles carbines, machine guns and AT rifles.")},
+    {N_("Wheel shop"), 2, 2, 200, 2, 0.9f, Color(0.25f, 0.25f, 0.28f), 300,
+     N_("Steel + rubber into road wheels.")},
+    {N_("Engine works"), 3, 3, 600, 6, 1.5f, Color(0.50f, 0.22f, 0.20f), 500,
+     N_("Builds engines from mechanical parts and steel.")},
+    {N_("Gun works"), 3, 3, 550, 6, 1.5f, Color(0.30f, 0.45f, 0.30f), 500,
+     N_("Bores and rifles gun barrels. Bigger calibres unlock as you survive attacks.")},
+    {N_("Assembly hall"), 4, 4, 750, 10, 2.0f, Color(0.42f, 0.44f, 0.40f), 800,
+     N_("Assembles one of your designs from parts. Finished vehicles roll out to the front.")},
+    {N_("Trench"), 1, 1, 25, 0, 0.0f, Color(0.35f, 0.28f, 0.18f), 999,
+     N_("Front line only. Infantry and AT guns inside take far fewer hits.")},
 };
 
 // ---------------------------------------------------------------- recipes
 const std::vector<Recipe> RECIPES = {
-    {B_FURNACE, "Steel ingot", {{I_ORE, 1}, {I_COAL, 1}}, I_STEEL, 1, 2.5f, 0},
-    {B_ROLLING, "Steel plate", {{I_STEEL, 1}}, I_PLATE, 1, 2.0f, 0},
-    {B_PRESS, "Bent hull section", {{I_PLATE, 2}}, I_HULL, 1, 3.0f, 0},
-    {B_FOUNDRY, "Turret casting", {{I_STEEL, 4}, {I_COAL, 1}}, I_CASTING, 1, 8.0f, 0},
-    {B_FOUNDRY, "Track links", {{I_STEEL, 1}}, I_TRACK, 2, 3.0f, 0},
-    {B_MACHINESHOP, "Mechanical parts", {{I_STEEL, 1}}, I_MECH, 1, 2.0f, 0},
-    {B_MACHINESHOP, "Rifle barrel", {{I_STEEL, 1}}, I_RBARREL, 1, 2.5f, 0},
-    {B_WOODSHOP, "Rifle stock", {{I_WOOD, 1}}, I_STOCK, 2, 2.0f, 0},
-    {B_SMALLARMS, "Carbine", {{I_RBARREL, 1}, {I_STOCK, 1}}, I_RIFLE, 1, 3.0f, 0},
-    {B_SMALLARMS, "Machine gun", {{I_RBARREL, 2}, {I_MECH, 1}, {I_STOCK, 1}}, I_MG, 1, 6.0f, 0},
-    {B_SMALLARMS, "AT rifle", {{I_RBARREL, 3}, {I_STOCK, 1}}, I_ATRIFLE, 1, 6.0f, 0},
-    {B_WHEELSHOP, "Road wheels", {{I_STEEL, 1}, {I_RUBBER, 1}}, I_WHEEL, 2, 3.0f, 0},
-    {B_ENGINEWORKS, "Engine", {{I_MECH, 3}, {I_STEEL, 2}}, I_ENGINE, 1, 10.0f, 0},
-    {B_GUNWORKS, "Gun I", {{I_STEEL, 3}, {I_MECH, 1}}, I_GUN1, 1, 8.0f, 1},
-    {B_GUNWORKS, "Gun II", {{I_STEEL, 4}, {I_MECH, 1}}, I_GUN2, 1, 10.0f, 2},
-    {B_GUNWORKS, "Gun III", {{I_STEEL, 5}, {I_MECH, 2}}, I_GUN3, 1, 12.0f, 3},
-    {B_GUNWORKS, "Gun IV", {{I_STEEL, 7}, {I_MECH, 2}}, I_GUN4, 1, 15.0f, 4},
-    {B_GUNWORKS, "Gun V", {{I_STEEL, 10}, {I_MECH, 3}}, I_GUN5, 1, 20.0f, 5},
+    {B_FURNACE, N_("Steel ingot"), {{I_ORE, 1}, {I_COAL, 1}}, I_STEEL, 1, 2.5f, 0},
+    {B_ROLLING, N_("Steel plate"), {{I_STEEL, 1}}, I_PLATE, 1, 2.0f, 0},
+    {B_PRESS, N_("Bent hull section"), {{I_PLATE, 2}}, I_HULL, 1, 3.0f, 0},
+    {B_FOUNDRY, N_("Turret casting"), {{I_STEEL, 4}, {I_COAL, 1}}, I_CASTING, 1, 8.0f, 0},
+    {B_FOUNDRY, N_("Track links"), {{I_STEEL, 1}}, I_TRACK, 2, 3.0f, 0},
+    {B_MACHINESHOP, N_("Mechanical parts"), {{I_STEEL, 1}}, I_MECH, 1, 2.0f, 0},
+    {B_MACHINESHOP, N_("Rifle barrel"), {{I_STEEL, 1}}, I_RBARREL, 1, 2.5f, 0},
+    {B_WOODSHOP, N_("Rifle stock"), {{I_WOOD, 1}}, I_STOCK, 2, 2.0f, 0},
+    {B_SMALLARMS, N_("Carbine"), {{I_RBARREL, 1}, {I_STOCK, 1}}, I_RIFLE, 1, 3.0f, 0},
+    {B_SMALLARMS, N_("Machine gun"), {{I_RBARREL, 2}, {I_MECH, 1}, {I_STOCK, 1}}, I_MG, 1, 6.0f, 0},
+    {B_SMALLARMS, N_("AT rifle"), {{I_RBARREL, 3}, {I_STOCK, 1}}, I_ATRIFLE, 1, 6.0f, 0},
+    {B_WHEELSHOP, N_("Road wheels"), {{I_STEEL, 1}, {I_RUBBER, 1}}, I_WHEEL, 2, 3.0f, 0},
+    {B_ENGINEWORKS, N_("Engine"), {{I_MECH, 3}, {I_STEEL, 2}}, I_ENGINE, 1, 10.0f, 0},
+    {B_GUNWORKS, N_("Gun I"), {{I_STEEL, 3}, {I_MECH, 1}}, I_GUN1, 1, 8.0f, 1},
+    {B_GUNWORKS, N_("Gun II"), {{I_STEEL, 4}, {I_MECH, 1}}, I_GUN2, 1, 10.0f, 2},
+    {B_GUNWORKS, N_("Gun III"), {{I_STEEL, 5}, {I_MECH, 2}}, I_GUN3, 1, 12.0f, 3},
+    {B_GUNWORKS, N_("Gun IV"), {{I_STEEL, 7}, {I_MECH, 2}}, I_GUN4, 1, 15.0f, 4},
+    {B_GUNWORKS, N_("Gun V"), {{I_STEEL, 10}, {I_MECH, 3}}, I_GUN5, 1, 20.0f, 5},
 };
 
 std::vector<int> recipesFor(int btype) {
@@ -112,19 +114,19 @@ std::vector<int> recipesFor(int btype) {
 const Weapon WEAPONS[W_COUNT] = {
     //  name           pen  dmgH dmgS range reload acc   cal    shell     loss/tile
     {"-",              0,   0,   0,   0,    1,    0,     0,     SH_BALL,  0},
-    {"Rifles",         4,   1,   7,   7.0f, 1.3f, 0.55f, 7.9f,  SH_BALL,  0.03f},
-    {"Machine gun",    9,   2,   3,   8.0f, 0.4f, 0.42f, 7.9f,  SH_AP,    0.03f},
-    {"AT rifle",       40,  20,  3,   8.0f, 2.4f, 0.55f, 14.5f, SH_AP,    0.022f},
-    {"Gun I",          64,  30,  6,   9.0f, 2.2f, 0.70f, 40,    SH_APHE,  0.012f},
-    {"Gun II",         100, 42,  8,   10.0f, 2.6f, 0.70f, 54,   SH_APCBC, 0.010f},
-    {"Gun III",        75,  55,  22,  9.0f, 3.0f, 0.70f, 75,    SH_HEAT,  0.0f},
-    {"Gun IV",         125, 66,  16,  12.0f, 3.3f, 0.75f, 75,   SH_APCBC, 0.008f},
-    {"Gun V",          165, 95,  22,  13.0f, 4.2f, 0.75f, 87,   SH_APCBC, 0.007f},
+    {N_("Rifles"),         4,   1,   7,   7.0f, 1.3f, 0.55f, 7.9f,  SH_BALL,  0.03f},
+    {N_("Machine gun"),    9,   2,   3,   8.0f, 0.4f, 0.42f, 7.9f,  SH_AP,    0.03f},
+    {N_("AT rifle"),       40,  20,  3,   8.0f, 2.4f, 0.55f, 14.5f, SH_AP,    0.022f},
+    {N_("Gun I"),          64,  30,  6,   9.0f, 2.2f, 0.70f, 40,    SH_APHE,  0.012f},
+    {N_("Gun II"),         100, 42,  8,   10.0f, 2.6f, 0.70f, 54,   SH_APCBC, 0.010f},
+    {N_("Gun III"),        75,  55,  22,  9.0f, 3.0f, 0.70f, 75,    SH_HEAT,  0.0f},
+    {N_("Gun IV"),         125, 66,  16,  12.0f, 3.3f, 0.75f, 75,   SH_APCBC, 0.008f},
+    {N_("Gun V"),          165, 95,  22,  13.0f, 4.2f, 0.75f, 87,   SH_APCBC, 0.007f},
 };
 
 const ShellInfo SHELLS[5] = {
     // name    normalise  rico start / full   after-pen damage
-    {"ball",   0,         25, 55,              0.6f},
+    {N_("ball"), 0,         25, 55,              0.6f},
     {"AP",     5,         45, 70,              1.0f},
     {"APHE",   4,         48, 72,              1.25f},
     {"APCBC",  4,         52, 76,              1.1f},
@@ -155,28 +157,32 @@ ImpactResult resolveImpact(const Weapon& w, Plate p, float horizDeg, float distT
     return r;
 }
 
+// gun names in the player's language; plain model names ("5 cm PaK 38") stay as they are, so only tiers 0 and 3
+// (which carry a description) go through tr()
 const char* gunName(int tier, Faction f) {
-    static const char* de[] = {"MG 34 (machine gun only)", "3.7 cm PaK 36 / KwK 36", "5 cm PaK 38 / KwK 39",
-                               "7.5 cm KwK 37 L/24 (short, HE)", "7.5 cm PaK 40 / KwK 40 L/43", "8.8 cm PaK 43 / KwK 36"};
-    static const char* su[] = {"DT machine gun only", "45 mm 53-K / 20-K", "57 mm ZiS-2",
-                               "76 mm KT-28 (short, HE)", "76 mm ZiS-3 / F-34", "85 mm D-5 / ZiS-S-53"};
+    static const char* de[] = {N_("MG 34 (machine gun only)"), "3.7 cm PaK 36 / KwK 36", "5 cm PaK 38 / KwK 39",
+                               N_("7.5 cm KwK 37 L/24 (short, HE)"), "7.5 cm PaK 40 / KwK 40 L/43", "8.8 cm PaK 43 / KwK 36"};
+    static const char* su[] = {N_("DT machine gun only"), "45 mm 53-K / 20-K", "57 mm ZiS-2",
+                               N_("76 mm KT-28 (short, HE)"), "76 mm ZiS-3 / F-34", "85 mm D-5 / ZiS-S-53"};
     if (tier < 0) tier = 0;
     if (tier > 5) tier = 5;
-    return f == F_GERMANY ? de[tier] : su[tier];
+    const char* s = f == F_GERMANY ? de[tier] : su[tier];
+    return tier == 0 || tier == 3 ? tr(s) : s;
 }
 const char* gunDesignName(int tier, Faction f) {
-    static const char* de[] = {"MG carriage", "3.7 cm PaK 36", "5 cm PaK 38", "7.5 cm leIG (short)", "7.5 cm PaK 40", "8.8 cm PaK 43"};
-    static const char* su[] = {"MG carriage", "45 mm 53-K", "57 mm ZiS-2", "76 mm regimental gun", "76 mm ZiS-3", "85 mm D-44"};
+    static const char* de[] = {N_("MG carriage"), "3.7 cm PaK 36", "5 cm PaK 38", N_("7.5 cm leIG (short)"), "7.5 cm PaK 40", "8.8 cm PaK 43"};
+    static const char* su[] = {N_("MG carriage"), "45 mm 53-K", "57 mm ZiS-2", N_("76 mm regimental gun"), "76 mm ZiS-3", "85 mm D-44"};
     if (tier < 0) tier = 0;
     if (tier > 5) tier = 5;
-    return f == F_GERMANY ? de[tier] : su[tier];
+    const char* s = f == F_GERMANY ? de[tier] : su[tier];
+    return tier == 0 || tier == 3 ? tr(s) : s;
 }
 const char* gunShort(int tier, Faction f) {
-    static const char* de[] = {"MG", "3.7cm barrel", "5cm barrel", "7.5cm L/24 barrel", "7.5cm L/43 barrel", "8.8cm barrel"};
-    static const char* su[] = {"MG", "45mm barrel", "57mm barrel", "76mm short barrel", "76mm long barrel", "85mm barrel"};
+    static const char* de[] = {N_("MG"), N_("3.7cm barrel"), N_("5cm barrel"), N_("7.5cm L/24 barrel"), N_("7.5cm L/43 barrel"), N_("8.8cm barrel")};
+    static const char* su[] = {N_("MG"), N_("45mm barrel"), N_("57mm barrel"), N_("76mm short barrel"), N_("76mm long barrel"), N_("85mm barrel")};
     if (tier < 0) tier = 0;
     if (tier > 5) tier = 5;
-    return f == F_GERMANY ? de[tier] : su[tier];
+    return tr(f == F_GERMANY ? de[tier] : su[tier]);
 }
 
 // ---------------------------------------------------------------- enemies
@@ -192,12 +198,15 @@ const EnemyDef ENEMIES[E_COUNT] = {
     {16.f, 10, true, 0, 460, 0.55f, W_GUN5,   W_MG,   2, true, 1.3f},
 };
 
+// in the player's language (the tanks are model names and stay as they are)
 const char* enemyName(int e, Faction ef) {
-    static const char* de[] = {"Grenadier squad", "MG 34 team", "PzB 39 AT team", "Sd.Kfz. 222 armoured car",
+    static const char* de[] = {N_("Grenadier squad"), N_("MG 34 team"), N_("PzB 39 AT team"), N_("Sd.Kfz. 222 armoured car"),
                                "Panzer II", "Panzer III", "Panzer IV H", "Tiger I"};
-    static const char* su[] = {"Rifle squad", "DP-27 MG team", "PTRD AT team", "BA-64 armoured car",
+    static const char* su[] = {N_("Rifle squad"), N_("DP-27 MG team"), N_("PTRD AT team"), N_("BA-64 armoured car"),
                                "T-26", "T-34/76", "T-34/85", "KV-85"};
-    return ef == F_GERMANY ? de[e] : su[e];
+    e = std::clamp(e, 0, E_COUNT - 1);
+    const char* s = ef == F_GERMANY ? de[e] : su[e];
+    return e <= E_ARMCAR ? tr(s) : s;
 }
 
 // armour of the real vehicles: {thickness mm, slope from vertical deg}
@@ -207,8 +216,8 @@ const ArmorSet& enemyArmor(int e, Faction ef) {
     if (!init) {
         init = true;
         // upper front, side, rear; lower front, side, rear; turret front, side, rear
-        auto set = [](ArmorSet& a, Plate hf, Plate hs, Plate hr, Plate hfl, Plate hsl, Plate hrl, Plate tf, Plate ts, Plate tr) {
-            a.hf = hf; a.hs = hs; a.hr = hr; a.hfl = hfl; a.hsl = hsl; a.hrl = hrl; a.tf = tf; a.ts = ts; a.tr = tr; a.turret = true;
+        auto set = [](ArmorSet& a, Plate hf, Plate hs, Plate hr, Plate hfl, Plate hsl, Plate hrl, Plate tf, Plate ts, Plate trr) {
+            a.hf = hf; a.hs = hs; a.hr = hr; a.hfl = hfl; a.hsl = hsl; a.hrl = hrl; a.tf = tf; a.ts = ts; a.tr = trr; a.turret = true;
         };
         set(de[E_ARMCAR], {14.5f, 35}, {8, 35}, {5, 30}, {14.5f, 30}, {8, 0}, {5, 30}, {8, 30}, {8, 30}, {8, 30});     // Sd.Kfz. 222
         set(de[E_LIGHT], {30, 15}, {15, 0}, {15, 10}, {30, 40}, {15, 0}, {15, 30}, {30, 10}, {15, 22}, {15, 10});      // Panzer II

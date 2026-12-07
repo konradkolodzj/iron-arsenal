@@ -1323,3 +1323,94 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     a.showDesign = false;
     fclose(LOG);
 }
+
+// ---------------------------------------------------------------- UI tour: every window once, one at a time.
+// Run with --lang pl to see the Polish interface (the texts without a translation go to lang_missing.log).
+void runUiTour(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
+    std::string dir = dirC;
+    LOG = fopen((dir + "/uitour.log").c_str(), "w");
+    if (!LOG) return;
+    a.screen = SCR_MENU;
+    shot(a, win, batch, dir, "u01_menu.png");
+    a.startGame(F_GERMANY, TEST_SEED);
+    Game& g = a.g;
+    auto closeAll = [&]() {
+        a.showHelp = a.showIntel = a.showOptions = a.showArmory = a.showLogistics = a.showLabour = a.showDesign = false;
+        a.selB = -1;
+        for (auto& u : g.units) u.selected = false;
+    };
+    // a small factory so the inspector has something to show
+    int pOre = mustPlace(g, B_PLATFORM, 2, 4);
+    if (pOre >= 0) g.buildings[pOre].filter = I_ORE;
+    mustPlace(g, B_FURNACE, 10, 5);
+    belt(g, 4, 4, 9, 4, 0); belt(g, 10, 4, 10, 4, 1);
+    int shop = mustPlace(g, B_MACHINESHOP, 16, 5);
+    if (shop >= 0) g.buildings[shop].recipe = recipeOut(I_RBARREL);
+    int hall = mustPlace(g, B_ASSEMBLY, 24, 20);
+    g.orderTrain();
+    sim(a, win, batch, 30);
+    a.cam.zoom = 0.9f;
+    a.cam.centerOn(24, 16);
+    shot(a, win, batch, dir, "u02_help.png"); // the help window and the intel window are open at the start
+    closeAll();
+    a.showIntel = true;
+    shot(a, win, batch, dir, "u03_intel.png");
+    closeAll();
+    a.showOptions = true;
+    shot(a, win, batch, dir, "u04_options.png");
+    closeAll();
+    a.showArmory = true;
+    shot(a, win, batch, dir, "u05_armory.png");
+    closeAll();
+    a.showLogistics = true;
+    shot(a, win, batch, dir, "u06_trains.png");
+    closeAll();
+    a.showLabour = true;
+    shot(a, win, batch, dir, "u07_labour.png");
+    closeAll();
+    a.selB = shop;
+    shot(a, win, batch, dir, "u08_machine_shop.png");
+    closeAll();
+    a.selB = hall;
+    shot(a, win, batch, dir, "u09_assembly_hall.png");
+    closeAll();
+    for (auto& u : g.units)
+        if (u.team == 0 && u.kind == UK_INF) { u.selected = true; a.cam.centerOn(u.x, u.y); break; }
+    shot(a, win, batch, dir, "u10_squad.png");
+    closeAll();
+    a.showDesign = true;
+    a.bureauMode = 0;
+    a.designSel = 1;
+    shot(a, win, batch, dir, "u11_bureau.png");
+    a.designSel = 0;
+    shot(a, win, batch, dir, "u12_bureau_atgun.png");
+    a.bureauMode = 1;
+    a.squadSel = 0;
+    shot(a, win, batch, dir, "u13_squads.png");
+    a.bureauMode = 0;
+    closeAll();
+    // a fight: floating texts, unit labels, notifications
+    Design pak = presetDesign(0, g.faction);
+    g.spawnVehicle(pak, 54, 22);
+    g.spawnVehicle(pak, 54, 30);
+    for (auto& u : g.units) if (u.team == 0 && u.kind != UK_INF) u.hasMove = false;
+    g.spawnEnemy(E_ARMCAR); g.spawnEnemy(E_LIGHT);
+    for (int i = 0; i < 3; i++) g.spawnEnemy(E_INF);
+    sim(a, win, batch, 16);
+    a.cam.zoom = 1.2f;
+    a.cam.centerOn(60, 26);
+    for (auto& u : g.units) if (u.team == 0 && u.kind == UK_ATGUN) { u.selected = true; break; }
+    shot(a, win, batch, dir, "u14_battle.png");
+    closeAll();
+    a.speed = 0;
+    shot(a, win, batch, dir, "u15_paused.png");
+    a.speed = 1;
+    g.victory = true;
+    g.victoryShown = false;
+    shot(a, win, batch, dir, "u16_victory.png");
+    g.victoryShown = true;
+    g.gameOver = true;
+    shot(a, win, batch, dir, "u17_defeat.png");
+    g.gameOver = false;
+    fclose(LOG);
+}

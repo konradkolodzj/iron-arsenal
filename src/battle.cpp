@@ -5,6 +5,7 @@
 #include <random>
 
 #include "game.h"
+#include "lang.h"
 
 static float angDiff(float a, float b) {
     float d = std::fmod(b - a + PI_F, 2 * PI_F);
@@ -33,13 +34,13 @@ Unit& Game::spawnPlayerInfantry(int what) {
     u.kind = UK_INF;
     bool de = faction == F_GERMANY;
     if (what == 0) {
-        u.name = de ? "Grenadier squad" : "Rifle squad";
+        u.name = de ? tr("Grenadier squad") : tr("Rifle squad");
         u.men = u.maxMen = 5; u.w1 = W_RIFLE; u.size = 0.8f;
     } else if (what == 1) {
-        u.name = de ? "MG 34 team" : "DP-27 MG team";
+        u.name = de ? tr("MG 34 team") : tr("DP-27 MG team");
         u.men = u.maxMen = 3; u.w1 = W_MG; u.size = 0.7f;
     } else {
-        u.name = de ? "PzB 39 AT team" : "PTRD AT team";
+        u.name = de ? tr("PzB 39 AT team") : tr("PTRD AT team");
         u.men = u.maxMen = 2; u.w1 = W_ATRIFLE; u.w2 = W_RIFLE; u.size = 0.6f;
     }
     u.hp = u.maxHp = u.men * 10.0f;
@@ -272,6 +273,7 @@ void Game::crewCasualty(Unit& t, int idx) {
     refreshCrew(t);
 }
 
+// why: English (N_ at the call; "Ammo ..." makes the bigger blast), shown translated
 void Game::killUnit(Unit& t, const std::string& why) {
     if (!t.alive) return;
     t.hp = 0;
@@ -285,14 +287,14 @@ void Game::killUnit(Unit& t, const std::string& why) {
     if (t.kind == UK_VEHICLE) {
         bool ammo = why.find("mmo") != std::string::npos;
         booms.push_back({t.x, t.y, ammo ? 1.3f : 0.9f, ammo ? 2.6f : 1.6f});
-        ftexts.push_back({t.x, t.y, 2.0f, why, Color(1, 0.4f, 0.2f)});
+        ftexts.push_back({t.x, t.y, 2.0f, tr(why), Color(1, 0.4f, 0.2f)});
         int ti = (int)t.y * MAP_W + (int)t.x;
         if (ti >= 0 && ti < (int)decor.size()) decor[ti] = 3; // wreck scorch
     } else {
-        ftexts.push_back({t.x, t.y, 1.6f, t.kind == UK_ATGUN ? "Gun knocked out" : "Squad lost", Color(1, 0.5f, 0.4f)});
+        ftexts.push_back({t.x, t.y, 1.6f, t.kind == UK_ATGUN ? tr("Gun knocked out") : tr("Squad lost"), Color(1, 0.5f, 0.4f)});
     }
     if (t.team == 0 && t.towed) trucksUsed = std::max(0, trucksUsed - 1);
-    if (t.team == 0) notify(t.name + (t.cargo > 0 ? " lost with its passengers." : " lost."), Color(1, 0.55f, 0.45f));
+    if (t.team == 0) notify(t.cargo > 0 ? trf("%s lost with its passengers.", t.name.c_str()) : trf("%s lost.", t.name.c_str()), Color(1, 0.55f, 0.45f));
 }
 
 static float boxDist(const VPart& b, float x, float y, float z) {
@@ -369,9 +371,9 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
                 if (pax) { t.parts[i].dead = true; t.cargo = std::max(0, t.cargo - 1); }
                 else crewCasualty(t, i);
                 g_moduleHits[src.team & 1][0]++;
-                ftexts.push_back({t.x, t.y, 1.2f, pax ? "Passenger hit" : std::string(PARTS[t.parts[i].type].name) + " hit", Color(1, 0.6f, 0.5f)});
+                ftexts.push_back({t.x, t.y, 1.2f, pax ? std::string(tr("Passenger hit")) : trf("%s hit", partName(t.parts[i].type, t.dk)), Color(1, 0.6f, 0.5f)});
                 int need = t.crewTotal >= 3 ? 2 : 1;
-                if (t.crewAlive < need) killUnit(t, "Crew knocked out!");
+                if (t.crewAlive < need) killUnit(t, N_("Crew knocked out!"));
             }
         }
         return;
@@ -406,22 +408,22 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
         }
         if (hitFace) {
             // where on the plate: a random point of its triangles, by area
-            const auto& tr = hitFace->tri;
+            const auto& tri = hitFace->tri;
             float atot = 0;
-            for (size_t i = 0; i + 8 < tr.size(); i += 9) {
-                float ux = tr[i + 3] - tr[i], uy = tr[i + 4] - tr[i + 1], uz = tr[i + 5] - tr[i + 2];
-                float vx = tr[i + 6] - tr[i], vy = tr[i + 7] - tr[i + 1], vz = tr[i + 8] - tr[i + 2];
+            for (size_t i = 0; i + 8 < tri.size(); i += 9) {
+                float ux = tri[i + 3] - tri[i], uy = tri[i + 4] - tri[i + 1], uz = tri[i + 5] - tri[i + 2];
+                float vx = tri[i + 6] - tri[i], vy = tri[i + 7] - tri[i + 1], vz = tri[i + 8] - tri[i + 2];
                 atot += std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) + (uz * vx - ux * vz) * (uz * vx - ux * vz) + (ux * vy - uy * vx) * (ux * vy - uy * vx));
             }
             float ap = frand(rng, 0, atot);
-            for (size_t i = 0; i + 8 < tr.size(); i += 9) {
-                float ux = tr[i + 3] - tr[i], uy = tr[i + 4] - tr[i + 1], uz = tr[i + 5] - tr[i + 2];
-                float vx = tr[i + 6] - tr[i], vy = tr[i + 7] - tr[i + 1], vz = tr[i + 8] - tr[i + 2];
+            for (size_t i = 0; i + 8 < tri.size(); i += 9) {
+                float ux = tri[i + 3] - tri[i], uy = tri[i + 4] - tri[i + 1], uz = tri[i + 5] - tri[i + 2];
+                float vx = tri[i + 6] - tri[i], vy = tri[i + 7] - tri[i + 1], vz = tri[i + 8] - tri[i + 2];
                 ap -= std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) + (uz * vx - ux * vz) * (uz * vx - ux * vz) + (ux * vy - uy * vx) * (ux * vy - uy * vx));
-                if (ap <= 0 || i + 17 >= tr.size()) {
+                if (ap <= 0 || i + 17 >= tri.size()) {
                     float a = frand(rng, 0, 1), b = frand(rng, 0, 1);
                     if (a + b > 1) { a = 1 - a; b = 1 - b; }
-                    hx = tr[i] + ux * a + vx * b; hy = tr[i + 1] + uy * a + vy * b; hz = tr[i + 2] + uz * a + vz * b;
+                    hx = tri[i] + ux * a + vx * b; hy = tri[i + 1] + uy * a + vy * b; hz = tri[i + 2] + uz * a + vz * b;
                     break;
                 }
             }
@@ -446,9 +448,9 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
                 if (t.wheels - t.wheelsLost[sd] < (int)std::ceil(t.wheels * 0.6f) && !t.trackOut) {
                     t.trackOut = true;
                     refreshCrew(t);
-                    if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.4f, t.wheeled ? "Wheels shot off - immobilised!" : "Track thrown - immobilised!", Color(1, 0.7f, 0.4f)});
+                    if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.4f, t.wheeled ? tr("Wheels shot off - immobilised!") : tr("Track thrown - immobilised!"), Color(1, 0.7f, 0.4f)});
                     g_moduleHits[src.team & 1][3]++;
-                } else if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.2f, t.wheeled ? "Tyre shot off" : "Road wheel shot off", Color(1, 0.75f, 0.5f)});
+                } else if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.2f, t.wheeled ? tr("Tyre shot off") : tr("Road wheel shot off"), Color(1, 0.75f, 0.5f)});
             }
             faceR = r;
         }
@@ -491,21 +493,21 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
     if (!r.pen) {
         if (r.ricochet) {
             if (loud) {
-                snprintf(buf, sizeof buf, "Ricochet! (%d deg)", (int)r.angle);
+                snprintf(buf, sizeof buf, tr("Ricochet! (%d deg)"), (int)r.angle);
                 ftexts.push_back({t.x, t.y, 1.1f, buf, Color(0.6f, 0.8f, 1.0f)});
                 float a = toSrc + PI_F + frand(rng, -1.0f, 1.0f);
-                Tracer tr{t.x, t.y, t.x + std::cos(a) * 2.5f, t.y + std::sin(a) * 2.5f, 0.22f, 0.6f};
-                tr.z0 = 0.35f; tr.z1 = 1.3f;
-                tracers.push_back(tr);
+                Tracer trc{t.x, t.y, t.x + std::cos(a) * 2.5f, t.y + std::sin(a) * 2.5f, 0.22f, 0.6f};
+                trc.z0 = 0.35f; trc.z1 = 1.3f;
+                tracers.push_back(trc);
             }
         } else {
             if (W.caliber >= 70) t.hp -= W.dmgHard * 0.05f; // concussion / spalling from a heavy shell
             if (loud) {
-                snprintf(buf, sizeof buf, "No pen %d<%dmm", (int)r.penNow, (int)r.effective);
+                snprintf(buf, sizeof buf, tr("No pen %d<%dmm"), (int)r.penNow, (int)r.effective);
                 ftexts.push_back({t.x, t.y, 1.1f, buf, Color(0.75f, 0.75f, 0.75f)});
             }
         }
-        if (t.hp <= 0) killUnit(t, "Destroyed!");
+        if (t.hp <= 0) killUnit(t, N_("Destroyed!"));
         return;
     }
     // ---- penetration: structural damage plus whatever the shell meets inside
@@ -562,38 +564,38 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
             switch (q.type) {
                 case PA_AMMO:
                     if (frand(rng, 0, 1) < det) detonated = true;
-                    else { q.dead = true; say("Ammo rack hit"); }
+                    else { q.dead = true; say(tr("Ammo rack hit")); }
                     break;
                 case PA_FUEL:
                     q.dead = true;
-                    if (frand(rng, 0, 1) < fire) { t.burnT = std::max(t.burnT, 12.0f); say("Fire!"); g_moduleHits[src.team & 1][2]++; }
-                    else say("Fuel tank hit");
+                    if (frand(rng, 0, 1) < fire) { t.burnT = std::max(t.burnT, 12.0f); say(tr("Fire!")); g_moduleHits[src.team & 1][2]++; }
+                    else say(tr("Fuel tank hit"));
                     break;
                 case PA_ENGINE:
                     q.dead = true;
-                    say("Engine destroyed");
+                    say(tr("Engine destroyed"));
                     g_moduleHits[src.team & 1][3]++;
-                    if (frand(rng, 0, 1) < 0.25f) { t.burnT = std::max(t.burnT, 10.0f); say("Fire!"); g_moduleHits[src.team & 1][2]++; }
+                    if (frand(rng, 0, 1) < 0.25f) { t.burnT = std::max(t.burnT, 10.0f); say(tr("Fire!")); g_moduleHits[src.team & 1][2]++; }
                     break;
                 case PA_TRANSMISSION:
                     q.dead = true;
-                    say("Transmission hit");
+                    say(tr("Transmission hit"));
                     g_moduleHits[src.team & 1][3]++;
                     break;
                 case PA_RADIOSET:
                     q.dead = true;
-                    say("Radio destroyed");
+                    say(tr("Radio destroyed"));
                     break;
                 case PA_MG:
                     q.dead = true;
-                    say("Machine gun destroyed");
+                    say(tr("Machine gun destroyed"));
                     break;
                 case PA_PASSENGER:
-                    if (frand(rng, 0, 1) < kill) { q.dead = true; t.cargo = std::max(0, t.cargo - 1); say("Passengers hit"); }
+                    if (frand(rng, 0, 1) < kill) { q.dead = true; t.cargo = std::max(0, t.cargo - 1); say(tr("Passengers hit")); }
                     break;
                 default: // crew
                     if (frand(rng, 0, 1) < kill) {
-                        say(std::string(PARTS[q.type].name) + " knocked out");
+                        say(trf("%s knocked out", partName(q.type, t.dk)));
                         crewCasualty(t, i);
                         g_moduleHits[src.team & 1][0]++;
                     }
@@ -605,17 +607,17 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
     }
     if (detonated) {
         g_moduleHits[src.team & 1][1]++;
-        killUnit(t, "Ammo rack detonated!");
+        killUnit(t, N_("Ammo rack detonated!"));
         return;
     }
     if (loud) {
-        snprintf(buf, sizeof buf, "%s %d>%dmm", r.overmatch > 0.5f ? "Overmatch!" : "Penetrated!", (int)r.penNow, (int)r.effective);
+        snprintf(buf, sizeof buf, "%s %d>%dmm", r.overmatch > 0.5f ? tr("Overmatch!") : tr("Penetrated!"), (int)r.penNow, (int)r.effective);
         ftexts.push_back({t.x, t.y, 1.3f, buf, Color(1, 0.8f, 0.3f)});
         if (!what.empty()) ftexts.push_back({t.x, t.y - 0.35f, 1.5f, what, Color(1, 0.65f, 0.35f)});
     }
     int need = t.crewTotal >= 3 ? 2 : 1;
-    if (t.hasShape && t.crewTotal > 0 && t.crewAlive < need) killUnit(t, "Crew knocked out!");
-    else if (t.hp <= 0) killUnit(t, "Destroyed!");
+    if (t.hasShape && t.crewTotal > 0 && t.crewAlive < need) killUnit(t, N_("Crew knocked out!"));
+    else if (t.hp <= 0) killUnit(t, N_("Destroyed!"));
 }
 
 void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
@@ -653,9 +655,9 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
         ox = u.troops[i].x; oy = u.troops[i].y;
     }
     float mx = ox + std::cos(u.turret) * ml, my = oy + std::sin(u.turret) * ml;
-    Tracer tr{mx, my, ex, ey, big ? 0.18f : 0.08f, big ? 1.0f : (w == W_ATRIFLE ? 0.5f : 0.0f)};
-    tr.z0 = mz; tr.z1 = hit && tgt ? (tgt->kind == UK_VEHICLE ? 0.35f : 0.15f) : 0.05f;
-    tracers.push_back(tr);
+    Tracer trc{mx, my, ex, ey, big ? 0.18f : 0.08f, big ? 1.0f : (w == W_ATRIFLE ? 0.5f : 0.0f)};
+    trc.z0 = mz; trc.z1 = hit && tgt ? (tgt->kind == UK_VEHICLE ? 0.35f : 0.15f) : 0.05f;
+    tracers.push_back(trc);
     if (big) {
         booms.push_back({ex, ey, 0.45f, 0.4f + 0.15f * (w - W_GUN1)});
         // muzzle blast and dust
@@ -674,8 +676,8 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
             booms.push_back({tx, ty, 1.2f, 2.2f});
             if (b.type == B_HQ) {
                 gameOver = true;
-                notify("The headquarters has fallen.", Color(1, 0.2f, 0.2f));
-            } else notify(std::string(BDEFS[b.type].name) + " destroyed by enemy fire!", Color(1, 0.4f, 0.3f));
+                notify(tr("The headquarters has fallen."), Color(1, 0.2f, 0.2f));
+            } else notify(trf("%s destroyed by enemy fire!", tr(BDEFS[b.type].name)), Color(1, 0.4f, 0.3f));
             demolish(bIdx, false);
         }
     }
@@ -694,7 +696,7 @@ void Game::updateBattle(float dt) {
             u.hp -= 7 * dt;
             if (std::uniform_real_distribution<float>(0, 1)(vrng) < 6 * dt)
                 emitPuff(u.x, u.y, 0.5f, 0.3f, 2.6f, Color(0.16f, 0.15f, 0.14f, 0.7f), 0.7f, 0.15f);
-            if (u.hp <= 0) { killUnit(u, "Burned out!"); continue; }
+            if (u.hp <= 0) { killUnit(u, N_("Burned out!")); continue; }
         }
         // mechanised infantry gets out once the vehicle reaches its position
         if (u.team == 0 && u.cargo > 0 && !u.hasMove && u.kind == UK_VEHICLE) {
@@ -894,12 +896,12 @@ void Game::updateBattle(float dt) {
 
     for (auto& d : dismounts) {
         Unit& s = spawnPlayerInfantry(0);
-        s.name = faction == F_GERMANY ? "Panzergrenadiers" : "Motor rifle squad";
+        s.name = faction == F_GERMANY ? tr("Panzergrenadiers") : tr("Motor rifle squad");
         s.men = s.maxMen = d.men;
         s.hp = s.maxHp = d.men * 10.0f;
         s.x = d.x; s.y = d.y;
         s.hasMove = false;
-        notify(s.name + " dismounted.", Color(0.7f, 0.9f, 0.7f));
+        notify(trf("%s dismounted.", s.name.c_str()), Color(0.7f, 0.9f, 0.7f));
     }
     // ---- light separation so units don't stack
     for (size_t i = 0; i < units.size(); i++) {

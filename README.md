@@ -8,6 +8,9 @@ tanks that **you design**.
 Play as **Germany** or the **Soviet Union**. Intel tells you what the next wave brings and
 when it attacks. Survive 12 waves to break the offensive (endless after that).
 
+**Languages: English and Polish (Polski).** The game starts in your computer's language. You can switch at
+any time with the buttons on the main menu or in Options, and the choice is saved in `iron_arsenal.cfg`.
+
 **Graphics.** Everything is drawn as lit, textured 3D meshes over a 112×52 map, seen through a free
 perspective camera you can rotate, tilt and zoom. A depth buffer handles the sorting, and all textures
 are generated at startup, so the game has no asset files.
@@ -279,11 +282,24 @@ bigger when the window is bigger (maximised on a 1440p screen it is 160%), down 
 | `src/draw.cpp` | world drawing: sky, ground, countryside, battlefield props, buildings, units, effects, 3D design preview |
 | `src/ui.cpp` | Dear ImGui interface |
 | `src/main.cpp` | window, input, main loop |
+| `src/lang.*` | languages: `tr()` looks up the Polish text of an English one (`trf` formats, `trn` counts with Polish plurals) |
+| `src/lang/pl_*.inc` | the Polish texts, one table per part of the game |
+| `tools/lang_check.py` | checks the tables: every translated text has an entry, the same `%d`/`%s`, three plural forms |
 | `src/autotest.cpp` | test modes, see below |
 
 ## Test modes
 
-All of these write a log (and some screenshots) into `<dir>`:
+All of these write a log (and some screenshots) into `<dir>`. They always run in English; add `--lang pl` (for
+example `iron_arsenal --gallery <dir> --lang pl`) to run them in Polish, which also writes
+`lang_missing.log`, listing every text that was shown with no Polish translation.
+
+- `iron_arsenal --uitour <dir>`: one screenshot of every window in turn:
+  - the main menu, the help, intel, options, armory, trains and labour windows;
+  - the building and squad inspectors;
+  - the Design Bureau (vehicle, AT gun and squad pages);
+  - a battle, the pause line, and the victory and defeat screens.
+
+  It is mostly for checking a translation.
 
 - `iron_arsenal --autotest <dir>`: scripted self-test of building, belts, trains, assembly, a first battle,
   splitting and merging a squad, and screenshots from several camera angles, close-ups of the ground, and four
@@ -307,3 +323,9 @@ All of these write a log (and some screenshots) into `<dir>`:
   survive 14 waves or more: riflemen in trenches hold waves 1–2, AT rifles waves 3–4, and AT guns arrive around
   wave 5. With the armour model about a quarter of AT-rifle hits on a light tank ricochet, so the AT rifle
   has 40 mm penetration and 20 damage per penetrating hit (3 AT rifle teams beat a light tank ~7/12).
+
+**Adding or changing a text.**
+1. Wrap it in `tr("...")`, or `trf` / `trn` (window titles: `trw`, table literals: `N_`).
+2. Add `{"English", "Polski"},` to the matching `src/lang/pl_*.inc` table.
+3. Run `python tools/lang_check.py`. It lists texts with no translation, entries whose `%` placeholders don't
+   match the English, and English text still shown without `tr()`.

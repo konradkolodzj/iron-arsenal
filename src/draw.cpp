@@ -6,6 +6,7 @@
 
 #include "app.h"
 #include "imgui.h"
+#include "lang.h"
 #include "models.h"
 
 Color factionColor(Faction f, bool infantry) {
@@ -844,6 +845,7 @@ static void chimney(Iso& iso, float x, float y, float z0, float z1, float r, Col
     iso.cyl(w0, {x, y, z1 - 0.08f}, {x, y, z1}, r * 1.12f, r * 1.12f, 10, c * 0.7f, TX_BRICK, true);
 }
 
+// b.status is the English text (game.cpp), whatever the language
 static void statusLight(Iso& iso, float x, float y, float z, const Building& b) {
     Color c(0.3f, 0.9f, 0.3f);
     if (!b.working) c = b.status.find("No") == 0 || b.status.find("Calibre") == 0 || b.status.find("Design") == 0
@@ -1113,10 +1115,10 @@ static void drawUnit(App& a, Iso& iso, const Unit& u) {
         for (int i = 0; i < (int)u.troops.size(); i++) {
             const Soldier& m = u.troops[i];
             if (!onScreen(a.cam, a.cam.toScreen(m.x, m.y), 60 * a.cam.zoom + 20)) continue;
-            bool tr = inTrench(g, m.x, m.y);
-            float z = tr ? -0.2f : 0.0f;
+            bool inTr = inTrench(g, m.x, m.y);
+            float z = inTr ? -0.2f : 0.0f;
             bool atSpot = m.fixed && std::hypot(m.x - m.fx, m.y - m.fy) < 0.2f;
-            if (atSpot && m.hole) { z = -0.12f * u.dig; tr = u.dig > 0.6f; } // standing in his foxhole
+            if (atSpot && m.hole) { z = -0.12f * u.dig; inTr = u.dig > 0.6f; } // standing in his foxhole
             int weapon = W_RIFLE, pose;
             bool special = i == 0 && (u.w1 == W_MG || u.w1 == W_ATRIFLE);
             if (special) weapon = u.w1;
@@ -1129,8 +1131,8 @@ static void drawUnit(App& a, Iso& iso, const Unit& u) {
             else if (atSpot && m.hole && u.dig > 0.6f) pose = engaged || special ? SP_AIM : SP_KNEEL;
             else if (u.order == ORD_PRONE || (u.order == ORD_COVER && atSpot && !m.cover)) pose = SP_PRONE;
             else if (u.order == ORD_COVER && atSpot) pose = special ? SP_PRONE : (engaged && (i + u.id) % 2 ? SP_AIM : SP_KNEEL);
-            else if (special) pose = tr ? SP_AIM : SP_PRONE;
-            else if (engaged) pose = tr ? SP_AIM : ((i + u.id) % 3 == 0 ? SP_PRONE : (i % 2 ? SP_KNEEL : SP_AIM));
+            else if (special) pose = inTr ? SP_AIM : SP_PRONE;
+            else if (engaged) pose = inTr ? SP_AIM : ((i + u.id) % 3 == 0 ? SP_PRONE : (i % 2 ? SP_KNEEL : SP_AIM));
             else pose = SP_STAND;
             drawSoldier(iso, m.x, m.y, z, m.facing, f, pose, m.phase, weapon, hit);
         }
@@ -1596,10 +1598,10 @@ void drawWorldOverlay(App& a) {
             const BuildingDef& d = BDEFS[bd.type];
             V2 p = a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f, d.height + 0.15f);
             if (!onScreen(a.cam, p)) continue;
-            std::string label = d.name;
+            std::string label = tr(d.name);
             if (bd.type == B_PLATFORM) label = std::string(itemName(bd.filter, g.faction)) + " " + std::to_string(bd.out[bd.filter]);
-            else if (bd.type == B_ASSEMBLY && bd.design >= 0 && bd.design < (int)g.designs.size()) label = "Assembly: " + g.designs[bd.design].name;
-            else if (isMachine(bd.type) && bd.recipe >= 0) label = RECIPES[bd.recipe].name;
+            else if (bd.type == B_ASSEMBLY && bd.design >= 0 && bd.design < (int)g.designs.size()) label = trf("Assembly: %s", g.designs[bd.design].name.c_str());
+            else if (isMachine(bd.type) && bd.recipe >= 0) label = tr(RECIPES[bd.recipe].name);
             ImVec2 ts = ImGui::CalcTextSize(label.c_str());
             dl->AddRectFilled(ImVec2(p.x - ts.x * 0.5f - 3, p.y - ts.y - 1), ImVec2(p.x + ts.x * 0.5f + 3, p.y + 1), IM_COL32(0, 0, 0, 110), 3);
             dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y - ts.y), IM_COL32(235, 235, 220, 255), label.c_str());
@@ -1625,7 +1627,7 @@ void drawWorldOverlay(App& a) {
     }
     if (g.train.state >= 2) {
         V2 p = a.cam.toScreen(1.0f, g.train.y - 1.0f, 1.9f);
-        const char* s = g.train.state == 3 ? "Unloading" : (g.train.state == 2 ? "Arriving" : "Departing");
+        const char* s = g.train.state == 3 ? tr("Unloading") : (g.train.state == 2 ? tr("Arriving") : tr("Departing"));
         dl->AddText(ImVec2(p.x - 25, p.y), IM_COL32(255, 255, 200, 255), s);
     }
 }

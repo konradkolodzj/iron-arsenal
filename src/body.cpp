@@ -8,6 +8,7 @@
 #include <numeric>
 
 #include "defs.h"
+#include "lang.h"
 
 static float rad(float d) { return d * PI_F / 180.0f; }
 static float tanD(float d) { return std::tan(rad(std::clamp(d, 0.0f, 80.0f))); }
@@ -478,9 +479,9 @@ int plateRole(const PlateGeo& g, bool turret, float zF) {
 }
 
 static const char* roleName(int role, const PlateGeo& g, bool turret) {
-    if (turret && role == PL_TROOF && g.nz < 0) return "Turret floor";
-    if (!turret && role == PL_FLOOR && g.prof == 1) return "Sponson floor";
-    if (!turret && role == PL_ROOF && g.prof == 1) return "Ledge";
+    if (turret && role == PL_TROOF && g.nz < 0) return tr("Turret floor");
+    if (!turret && role == PL_FLOOR && g.prof == 1) return tr("Sponson floor");
+    if (!turret && role == PL_ROOF && g.prof == 1) return tr("Ledge");
     return plateName(role);
 }
 
@@ -507,7 +508,7 @@ std::string bodyPlateName(const Blueprint& bp, int body, int prof, int idx, floa
     bodyPlateNames(P, body == 1, zF, names);
     for (size_t i = 0; i < P.size(); i++)
         if (P[i].prof == prof && P[i].idx == idx) return names[i];
-    return "Plate";
+    return tr("Plate");
 }
 
 void setRoleThick(Design& d, int role, float mm) {
