@@ -135,6 +135,76 @@ static void layBeltTo(App& a, int tx, int ty) {
     }
 }
 
+void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain) {
+    Game& g = a.g;
+    px = std::clamp(px, 0.5f, MAP_W - 0.5f);
+    py = std::clamp(py, 0.5f, MAP_H - 0.5f);
+    std::vector<int> inf, sel;
+    for (int i = 0; i < (int)g.units.size(); i++) {
+        const Unit& u = g.units[i];
+        if (!u.selected || u.team != 0 || !u.alive) continue;
+        (u.kind == UK_INF ? inf : sel).push_back(i);
+    }
+    // infantry sent right next to cover takes cover there, like in Call to Arms (Ctrl = just move)
+    bool cover = false;
+    if (!plain && !faced && !inf.empty()) {
+        std::vector<CoverObj> objs;
+        g.gatherCover(objs);
+        for (auto& o : objs) if (std::hypot(o.x - px, o.y - py) < 1.3f) { cover = true; break; }
+    }
+    if (cover) {
+        int n = g.orderCover(inf, px, py, 3.5f);
+        a.markers.push_back({px, py, 0, 0, 1});
+        g.ftexts.push_back({px, py, 0.8f, n > 0 ? "Take cover" : "No cover - prone", Color(0.6f, 0.85f, 1)});
+    } else sel.insert(sel.end(), inf.begin(), inf.end());
+    if (sel.empty()) return;
+    float cx = 0, cy = 0;
+    for (int i : sel) { cx += g.units[i].x; cy += g.units[i].y; }
+    cx /= sel.size(); cy /= sel.size();
+    float fa = faced ? ang : (std::hypot(px - cx, py - cy) > 0.5f ? std::atan2(py - cy, px - cx) : g.units[sel[0]].facing);
+    std::vector<std::pair<float, float>> dst;
+    g.formation(sel, px, py, fa, dst);
+    for (size_t k = 0; k < sel.size(); k++) {
+        Unit& u = g.units[sel[k]];
+        g.clearOrder(u);
+        u.mx = dst[k].first; u.my = dst[k].second;
+        u.hasMove = true;
+        u.hasPost = false;
+        u.hasFace = faced;
+        u.faceAng = fa;
+        a.markers.push_back({u.mx, u.my, fa, 0, 0});
+    }
+    g.ftexts.push_back({px, py, 0.8f, faced ? "Move & face" : "Move", Color(0.6f, 1, 0.6f)});
+}
+
+void orderDigSelected(App& a) {
+    Game& g = a.g;
+    int n = 0, inTrench = 0;
+    for (int i = 0; i < (int)g.units.size(); i++) {
+        Unit& u = g.units[i];
+        if (!u.selected || u.team != 0 || u.kind != UK_INF) continue;
+        if (g.orderDig(i)) { n++; a.markers.push_back({u.x, u.y, 0, 0, 2}); }
+        else inTrench++;
+    }
+    if (n) g.notify(n == 1 ? "Digging foxholes." : std::to_string(n) + " squads digging foxholes.", Color(1, 0.8f, 0.5f));
+    else if (inTrench) g.notify("Already in a trench.", Color(1, 0.6f, 0.4f));
+}
+
+void orderCoverSelected(App& a) {
+    Game& g = a.g;
+    int cover = 0, prone = 0;
+    for (int i = 0; i < (int)g.units.size(); i++) {
+        Unit& u = g.units[i];
+        if (!u.selected || u.team != 0 || u.kind != UK_INF) continue;
+        float x = u.x, y = u.y;
+        if (g.takeCover(i)) cover++; else prone++;
+        a.markers.push_back({x, y, 0, 0, 1});
+    }
+    if (cover + prone == 0) return;
+    if (prone && !cover) g.notify("No cover nearby - the men go prone.", Color(0.6f, 0.85f, 1));
+    else g.notify("Taking cover.", Color(0.6f, 0.85f, 1));
+}
+
 static void handleInput(App& a, float dt) {
     Game& g = a.g;
     ImGuiIO& io = ImGui::GetIO();
@@ -221,6 +291,8 @@ static void handleInput(App& a, float dt) {
         }
         if (ImGui::IsKeyPressed(ImGuiKey_X, false)) { a.bulldoze = !a.bulldoze; a.tool = B_NONE; a.rallyMode = false; a.clearMode = false; }
         if (ImGui::IsKeyPressed(ImGuiKey_C, false)) { a.clearMode = !a.clearMode; a.tool = B_NONE; a.rallyMode = false; a.bulldoze = false; }
+        if (ImGui::IsKeyPressed(ImGuiKey_G, false)) orderDigSelected(a);
+        if (ImGui::IsKeyPressed(ImGuiKey_V, false)) orderCoverSelected(a);
         if (ImGui::IsKeyPressed(ImGuiKey_T, false)) { a.rallyMode = !a.rallyMode; a.tool = B_NONE; a.bulldoze = false; a.clearMode = false; }
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             a.tool = B_NONE; a.bulldoze = false; a.rallyMode = false; a.clearMode = false; a.selB = -1;
@@ -309,25 +381,26 @@ static void handleInput(App& a, float dt) {
             }
         }
     }
-    // right mouse
+    // right mouse: click = move (or take cover next to cover), drag = move and face that way
     if (ms && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         if (a.tool != B_NONE || a.bulldoze || a.rallyMode || a.clearMode) {
             a.tool = B_NONE; a.bulldoze = false; a.rallyMode = false; a.clearMode = false;
         } else {
-            std::vector<Unit*> sel;
-            for (auto& u : g.units) if (u.selected && u.team == 0) sel.push_back(&u);
-            if (!sel.empty() && a.hx >= 0) {
-                int n = (int)sel.size();
-                int cols = std::max(1, (int)std::ceil(std::sqrt((float)n)));
-                for (int i = 0; i < n; i++) {
-                    float ox = (i % cols - (cols - 1) * 0.5f) * 1.2f;
-                    float oy = (i / cols - (n - 1) / cols * 0.5f) * 1.2f;
-                    sel[i]->mx = std::clamp(a.hover.x + ox, 0.5f, MAP_W - 0.5f);
-                    sel[i]->my = std::clamp(a.hover.y + oy, 0.5f, MAP_H - 0.5f);
-                    sel[i]->hasMove = true;
-                }
-                g.ftexts.push_back({a.hover.x, a.hover.y, 0.8f, "Move", Color(0.6f, 1, 0.6f)});
+            bool any = false;
+            for (auto& u : g.units) if (u.selected && u.team == 0) any = true;
+            if (any && a.hx >= 0) {
+                a.rmbDown = true; a.rDrag = false;
+                a.rStartX = a.hover.x; a.rStartY = a.hover.y;
+                a.rSx = a.mx; a.rSy = a.my;
             }
+        }
+    }
+    if (a.rmbDown) {
+        if (std::hypot(a.mx - a.rSx, a.my - a.rSy) > 14) a.rDrag = true;
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+            a.rmbDown = false;
+            float ang = std::atan2(a.hover.y - a.rStartY, a.hover.x - a.rStartX);
+            issueOrder(a, a.rStartX, a.rStartY, a.rDrag, ang, io.KeyCtrl);
         }
     }
 }
@@ -368,6 +441,8 @@ bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input) {
             }
         }
         for (auto& m : a.g.log) m.t += dt;
+        for (auto& m : a.markers) m.t += dt;
+        a.markers.erase(std::remove_if(a.markers.begin(), a.markers.end(), [](const App::Marker& m) { return m.t > 1.4f; }), a.markers.end());
         a.pvOn = false;
         drawWorldOverlay(a);
         drawUI(a);
@@ -379,7 +454,9 @@ bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input) {
     glClearDepth(1.0);
     glDepthMask(GL_TRUE); // glClear ignores the depth buffer while depth writes are off
     glDisable(GL_SCISSOR_TEST);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClearStencil(0);
+    glStencilMask(0xFF);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     if (a.screen == SCR_GAME) {
         batch.begin(fbw, fbh, ww, wh);
         drawWorld(a, batch);
@@ -419,6 +496,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     glfwWindowHint(GLFW_SAMPLES, 4);
+    glfwWindowHint(GLFW_STENCIL_BITS, 8);
     GLFWwindow* win = glfwCreateWindow(1600, 900, "Iron Arsenal", nullptr, nullptr);
     if (!win) {
         glfwWindowHint(GLFW_SAMPLES, 0);
@@ -443,6 +521,7 @@ int main(int argc, char** argv) {
 
     App* app = new App();
     App& a = *app;
+    if (!(argc >= 2 && argv[1][0] == '-')) loadOptions(a); // test modes always use the defaults
     Batch batch;
 
     if (argc >= 3 && std::strcmp(argv[1], "--autotest") == 0) {

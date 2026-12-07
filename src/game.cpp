@@ -173,6 +173,40 @@ void Game::genBattlefield() {
         if (std::fabs(y - roadY(x)) < 1.6f) continue;
         hedgehogs.push_back({x, y, hashf(i, 13) * 3});
     }
+    // cover objects, where the props are drawn (same jitter as draw.cpp)
+    coverStatic.clear();
+    auto dh = [](int x, int y) {
+        unsigned h = (unsigned)(x * 374761393 + y * 668265263);
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return (h & 0xffff) / 65535.0f;
+    };
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = FRONT_X - 1; x < MAP_W; x++) {
+            uint8_t d = D(x, y);
+            float cx = x + 0.3f + 0.4f * dh(x, y + 5), cy = y + 0.3f + 0.4f * dh(x + 9, y);
+            switch (d) {
+                case 1: coverStatic.push_back({cx, cy, 0.45f, 0.3f, true}); break;           // crater
+                case 2: coverStatic.push_back({cx, cy, 0.2f, 0.25f, false}); break;          // bush (hides more than it stops)
+                case 4: case 5: coverStatic.push_back({cx, cy, 0.3f, 0.08f, false}); break;  // tree trunk
+                case DC_ROCK: coverStatic.push_back({cx, cy, 0.55f, 0.28f, false}); break;
+                case DC_STUMP: coverStatic.push_back({cx, cy, 0.4f, 0.1f, false}); break;
+                case DC_HEDGE:
+                    coverStatic.push_back({x + 0.5f, y + 0.25f, 0.35f, 0.25f, false});
+                    coverStatic.push_back({x + 0.5f, y + 0.75f, 0.35f, 0.25f, false});
+                    break;
+                default: break;
+            }
+        }
+    for (auto& r : ruins) { // along the broken walls, inside and out
+        auto run = [&](float ax, float ay, float bx, float by) {
+            float len = std::hypot(bx - ax, by - ay);
+            int n = std::max(1, (int)(len / 0.6f));
+            for (int i = 0; i <= n; i++) coverStatic.push_back({ax + (bx - ax) * i / n, ay + (by - ay) * i / n, 0.65f, 0.1f, false});
+        };
+        run(r.x, r.y, r.x + r.w, r.y); run(r.x + r.w, r.y, r.x + r.w, r.y + r.h);
+        run(r.x + r.w, r.y + r.h, r.x, r.y + r.h); run(r.x, r.y + r.h, r.x, r.y);
+    }
+    for (auto& h : hedgehogs) coverStatic.push_back({h.x, h.y, 0.3f, 0.3f, false});
 }
 
 // ============================================================ building

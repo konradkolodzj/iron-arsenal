@@ -42,9 +42,16 @@ void Batch::mode(DrawMode m) {
         glEnable(GL_DEPTH_TEST);
         glDepthMask(m == DM_OPAQUE ? GL_TRUE : GL_FALSE);
     }
+    if (m == DM_SHADOW) { // stencil: overlapping shadow triangles darken a pixel only once
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(0xFF);
+        glStencilFunc(GL_EQUAL, 0, 0xFF);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+    } else glDisable(GL_STENCIL_TEST);
 }
 
 void Batch::push(int tex, V2 p, float u, float v, Color c) {
+    if (mode_ == DM_SHADOW) { tex = TX_WHITE; c = shadowCol; }
     float w = p.w;
     v_[tex].push_back(Vtx{p.x * w, p.y * w, depthZ(p.d) * w, w, u, v, u8(c.r), u8(c.g), u8(c.b), u8(c.a)});
     total_++;
@@ -54,7 +61,7 @@ void Batch::tri(V2 a, V2 b, V2 c, Color col) {
     push(TX_WHITE, a, 0.5f, 0.5f, col);
     push(TX_WHITE, b, 0.5f, 0.5f, col);
     push(TX_WHITE, c, 0.5f, 0.5f, col);
-    if (total_ > 240000 && mode_ == DM_OPAQUE) flush();
+    if (total_ > 240000 && (mode_ == DM_OPAQUE || mode_ == DM_SHADOW)) flush();
 }
 
 void Batch::quad(V2 a, V2 b, V2 c, V2 d, Color col) {
@@ -66,7 +73,7 @@ void Batch::triT(int tex, V2 a, V2 b, V2 c, const float* uv, Color ca, Color cb,
     push(tex, a, uv[0], uv[1], ca);
     push(tex, b, uv[2], uv[3], cb);
     push(tex, c, uv[4], uv[5], cc);
-    if (total_ > 240000 && mode_ == DM_OPAQUE) flush();
+    if (total_ > 240000 && (mode_ == DM_OPAQUE || mode_ == DM_SHADOW)) flush();
 }
 
 void Batch::quadT(int tex, V2 a, V2 b, V2 c, V2 d, const float* uv, Color col) { quadT4(tex, a, b, c, d, uv, col, col, col, col); }

@@ -11,7 +11,7 @@ struct ModelFx {
     float alpha = 1;  // see-through (designer x-ray view)
 };
 
-enum SoldierPose { SP_STAND, SP_WALK, SP_AIM, SP_KNEEL, SP_PRONE, SP_SEATED, SP_LOADER, SP_DEAD };
+enum SoldierPose { SP_STAND, SP_WALK, SP_AIM, SP_KNEEL, SP_PRONE, SP_SEATED, SP_LOADER, SP_DEAD, SP_DIG };
 
 // tanks, half-tracks and armoured cars (L.kind), positioned on the ground at (x,y)
 void drawVehicleModel(Iso& iso, const Look& L, float x, float y, float facing, float turret, float trackPhase, const ModelFx& fx);

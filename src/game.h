@@ -66,7 +66,18 @@ enum UKind { UK_INF, UK_VEHICLE, UK_ATGUN };
 struct Soldier {
     float x = 0, y = 0, facing = 0, phase = 0;
     bool moving = false;
+    bool fixed = false;          // has a spot of his own (foxhole or cover) instead of a place in the formation
+    float fx = 0, fy = 0;
+    bool hole = false;           // ...that spot is his foxhole
+    bool cover = false;          // ...behind this cover object
+    float cx = 0, cy = 0, cstr = 0;
 };
+// squad orders (Unit::order)
+enum { ORD_NONE, ORD_DIG, ORD_COVER, ORD_PRONE };
+// a foxhole dug by a soldier; stays on the map
+struct Foxhole { float x, y, depth; int owner; };
+// something a soldier can take cover behind (inside = he lies in it: crater, foxhole)
+struct CoverObj { float x, y, str, r; bool inside; };
 // a dead soldier left on the field (fades after a while)
 struct Fallen {
     float x, y, facing, t;
@@ -137,6 +148,10 @@ struct Unit {
     float cover = 0;       // AT guns: share of the crew behind the shield
     int cargo = 0;         // infantry riding inside, dismount at the rally point
     std::vector<Soldier> troops; // infantry: the men, each walking to his place in the formation
+    int order = ORD_NONE;  // infantry: dig in / take cover / prone where it stands
+    float dig = 0;         // foxholes dug, 0..1
+    bool hasFace = false;  // turn to faceAng on arrival (right-drag)
+    float faceAng = 0;
 };
 
 struct Tracer { float x0, y0, x1, y1, t, big; float z0 = 0.45f, z1 = 0.2f; };
@@ -232,6 +247,8 @@ struct Game {
     std::vector<Ruin> ruins;
     std::vector<WirePost> wire;
     std::vector<Hedgehog> hedgehogs;
+    std::vector<Foxhole> foxholes;
+    std::vector<CoverObj> coverStatic; // rocks, ruin walls, hedges, trees, craters on the battlefield
     // the dirt road that winds across the battlefield from the east (centre line, tiles)
     static float roadY(float x) { return MAP_H * 0.5f + 5.5f * std::sin(x * 0.071f + 0.6f) + 2.5f * std::sin(x * 0.19f + 2.0f); }
     std::minstd_rand vrng{777}; // visuals only, keeps the simulation RNG untouched
@@ -293,6 +310,17 @@ struct Game {
     void killUnit(Unit& t, const std::string& why);
     void updateTroops(float dt);
     void genBattlefield();
+    // ---- infantry orders (Call to Arms style)
+    void gatherCover(std::vector<CoverObj>& out) const;  // static cover + wrecks + foxholes
+    void clearOrder(Unit& u);
+    bool orderDig(int ui);                                // dig foxholes where the squad stands
+    int orderCover(const std::vector<int>& uis, float px, float py, float radius); // men placed in cover
+    bool takeCover(int ui);                               // cover near the squad, or go prone
+    float protection(const Unit& t, float sx, float sy) const; // 0..1: share of shots stopped by cover
+    bool hidden(const Unit& o) const;                     // concealed: spotted only at about half range
+    static void slotOffset(const Unit& u, int i, float& lx, float& ly); // a man's place in the formation
+    // destinations for a group order: line abreast across `facing`, each unit as wide as it needs
+    void formation(const std::vector<int>& sel, float px, float py, float facing, std::vector<std::pair<float, float>>& out) const;
     bool splitSquad(int unitIndex);          // half the men form a new squad beside it
     bool mergeSquads(std::vector<int> idx);  // selected rifle squads become one (up to 10 men)
     void crewCasualty(Unit& t, int partIdx);

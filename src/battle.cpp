@@ -476,6 +476,7 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
         if (u.moving) chance *= 0.55f;
         if (tgt->moving) chance *= 0.85f;
         if (tgt->kind != UK_VEHICLE && inTrench(*this, tgt->x, tgt->y)) chance *= 0.4f;
+        else if (tgt->kind == UK_INF) chance *= 1.0f - protection(*tgt, u.x, u.y);
         if (u.kind == UK_VEHICLE) chance *= u.accK;
     } else chance = 0.9f;
     bool hit = frand(rng, 0, 1) < chance;
@@ -564,8 +565,7 @@ void Game::updateBattle(float dt) {
                 float d = std::hypot(o.x - u.x, o.y - u.y);
                 if (d > maxRange + 1.5f) continue;
                 // AT guns and dug-in infantry are hard to spot until they open fire
-                bool concealed = !o.moving && time - o.lastFired > 4.0f &&
-                                 (o.kind == UK_ATGUN || (o.kind == UK_INF && inTrench(*this, o.x, o.y)));
+                bool concealed = hidden(o);
                 if (concealed && d > maxRange * 0.55f) continue;
                 float score = d;
                 bool veh = o.kind == UK_VEHICLE;
@@ -614,7 +614,7 @@ void Game::updateBattle(float dt) {
                 // otherwise drift back to the post. AT guns stay put.
                 const float leash = 4.0f;
                 float r1 = WEAPONS[u.w1].range;
-                bool dugIn = inTrench(*this, u.postX, u.postY); // never leave a trench on its own
+                bool dugIn = inTrench(*this, u.postX, u.postY) || u.order != ORD_NONE; // never leave a trench, foxhole or cover on its own
                 if (u.kind != UK_ATGUN && !dugIn && tgt && tdist > r1 * 0.95f &&
                     std::hypot(tgt->x - u.postX, tgt->y - u.postY) < r1 + leash) {
                     float dx = tgt->x - u.x, dy = tgt->y - u.y, d = std::max(0.01f, std::hypot(dx, dy));
@@ -632,8 +632,7 @@ void Game::updateBattle(float dt) {
                 float best = 13.0f;
                 for (auto& o : units) {
                     if (!o.alive || o.team == u.team) continue;
-                    bool concealed = !o.moving && time - o.lastFired > 4.0f &&
-                                     (o.kind == UK_ATGUN || (o.kind == UK_INF && inTrench(*this, o.x, o.y)));
+                    bool concealed = hidden(o);
                     float d = std::hypot(o.x - u.x, o.y - u.y);
                     if (concealed) d *= 1.8f;
                     if (o.kind == UK_VEHICLE && !o.arm.openTop && WEAPONS[u.w1].pen < o.armorS * 0.7f && WEAPONS[u.w2].pen < o.armorS * 0.7f) continue;
@@ -671,6 +670,14 @@ void Game::updateBattle(float dt) {
                     u.moving = true;
                 }
             }
+        }
+        if (!wantMove && !u.hasMove && u.hasFace) { // turn to the heading set with a right-drag
+            if (u.kind == UK_INF) { u.facing = u.faceAng; u.hasFace = false; }
+            else if (!u.immobile) {
+                u.facing = rotateToward(u.facing, u.faceAng, u.turnRate * dt);
+                u.trackPhase += u.turnRate * dt * 0.2f;
+                if (std::fabs(angDiff(u.facing, u.faceAng)) < 0.01f) u.hasFace = false;
+            } else u.hasFace = false;
         }
         u.x = std::clamp(u.x, 0.5f, MAP_W - 0.2f);
         u.y = std::clamp(u.y, 0.3f, MAP_H - 0.3f);
@@ -748,7 +755,7 @@ void Game::updateBattle(float dt) {
 
 // ------------------------------------------------------------------ squads as individual men
 // place of man i in his squad's formation (local frame: x forward, y left): a shallow wedge, about a tile apart
-static void troopSlot(const Unit& u, int i, float& lx, float& ly) {
+void Game::slotOffset(const Unit& u, int i, float& lx, float& ly) {
     float sp = u.w1 == W_RIFLE ? 1.0f : 0.75f;
     int k = (i + 1) / 2 * (i % 2 ? 1 : -1); // 0, +1, -1, +2, -2 ...
     ly = k * sp + (hash01(u.id, i * 3) - 0.5f) * 0.3f;
@@ -775,7 +782,7 @@ void Game::updateTroops(float dt) {
             Soldier m;
             int i = (int)u.troops.size();
             float lx, ly;
-            troopSlot(u, i, lx, ly);
+            slotOffset(u, i, lx, ly);
             float ca = std::cos(u.facing), sa = std::sin(u.facing);
             m.x = u.x + lx * ca - ly * sa; m.y = u.y + lx * sa + ly * ca;
             m.facing = u.facing;
@@ -785,11 +792,24 @@ void Game::updateTroops(float dt) {
         }
         bool trench = inTrench(*this, u.x, u.y);
         bool engaged = u.target >= 0 || time - u.lastFired < 2.0f;
+        if (u.order == ORD_DIG && !u.hasMove && u.dig < 1) { // digging: faster with every man at his hole
+            int at = 0;
+            for (auto& m : u.troops) if (m.hole && std::hypot(m.x - m.fx, m.y - m.fy) < 0.2f) at++;
+            if (at > 0) u.dig = std::min(1.0f, u.dig + dt / 18.0f * (0.4f + 0.6f * at / (float)u.troops.size()));
+            for (auto& f : foxholes) if (f.owner == u.id) f.depth = std::max(f.depth, u.dig);
+            for (int i = 0; i < (int)u.troops.size(); i++) {
+                Soldier& m = u.troops[i];
+                if (!m.hole || std::hypot(m.x - m.fx, m.y - m.fy) > 0.2f) continue;
+                m.phase += dt * 6;
+                float k = time * 0.9f + i * 0.37f;
+                if ((int)k != (int)(k - dt * 0.9f)) emitPuff(m.x + std::cos(m.facing) * 0.15f, m.y + std::sin(m.facing) * 0.15f, 0.05f, 0.1f, 0.8f, Color(0.5f, 0.4f, 0.28f, 0.55f), 0.45f, 0.2f);
+            }
+        }
         float ca = std::cos(u.facing), sa = std::sin(u.facing);
         for (int i = 0; i < (int)u.troops.size(); i++) {
             Soldier& m = u.troops[i];
             float lx, ly;
-            troopSlot(u, i, lx, ly);
+            slotOffset(u, i, lx, ly);
             float sx = lx * ca - ly * sa, sy = lx * sa + ly * ca;
             if (trench) { // dug in: everyone finds a spot inside the trench
                 float t = 1;
@@ -797,6 +817,7 @@ void Game::updateTroops(float dt) {
                 sx *= std::max(0.0f, t); sy *= std::max(0.0f, t);
             }
             float tx = std::clamp(u.x + sx, 0.2f, MAP_W - 0.2f), ty = std::clamp(u.y + sy, 0.2f, MAP_H - 0.2f);
+            if (m.fixed) { tx = m.fx; ty = m.fy; }
             float dx = tx - m.x, dy = ty - m.y, d = std::sqrt(dx * dx + dy * dy);
             if (d > 8) { m.x = tx; m.y = ty; d = 0; } // dismounted or teleported
             float run = u.speed * (d > 1.2f ? 1.9f : 1.3f);
@@ -832,6 +853,7 @@ bool Game::splitSquad(int ui) {
     if (ui < 0 || ui >= (int)units.size()) return false;
     Unit& u = units[ui];
     if (!u.alive || u.kind != UK_INF || u.team != 0 || u.w1 != W_RIFLE || u.men < 2) return false;
+    clearOrder(u);
     int k = u.men / 2;
     float per = u.maxHp / std::max(1, u.maxMen);
     Unit n = u;
@@ -864,13 +886,14 @@ bool Game::mergeSquads(std::vector<int> idx) {
         if (i >= 0 && i < (int)units.size() && units[i].alive && units[i].team == 0 && units[i].kind == UK_INF && units[i].w1 == W_RIFLE) ok.push_back(i);
     if (ok.size() < 2) return false;
     Unit& a = units[ok[0]];
+    clearOrder(a);
     bool merged = false;
     for (size_t j = 1; j < ok.size(); j++) {
         Unit& b = units[ok[j]];
         if (a.maxMen + b.maxMen > 10) continue;
         a.men += b.men; a.maxMen += b.maxMen;
         a.hp += b.hp; a.maxHp += b.maxHp;
-        for (auto& m : b.troops) a.troops.push_back(m);
+        for (auto m : b.troops) { m.fixed = m.hole = m.cover = false; a.troops.push_back(m); }
         b.troops.clear();
         b.alive = false; // removed at the end of the next battle update
         b.men = 0;
@@ -882,4 +905,181 @@ bool Game::mergeSquads(std::vector<int> idx) {
         if (p != std::string::npos) a.name.erase(p);
     }
     return merged;
+}
+
+// ------------------------------------------------------------------ dig in, take cover, formations
+void Game::gatherCover(std::vector<CoverObj>& out) const {
+    out = coverStatic;
+    for (auto& w : wrecks) { // a knocked-out tank is the best cover there is
+        float ca = std::cos(w.facing), sa = std::sin(w.facing);
+        for (int k = -1; k <= 1; k++) out.push_back({w.x + ca * 0.45f * k, w.y + sa * 0.45f * k, 0.75f, 0.45f, false});
+    }
+    for (auto& f : foxholes)
+        if (f.depth > 0.5f) out.push_back({f.x, f.y, 0.6f * f.depth, 0.0f, true});
+}
+
+void Game::clearOrder(Unit& u) {
+    u.order = ORD_NONE;
+    u.dig = 0;
+    for (auto& m : u.troops) m.fixed = m.hole = m.cover = false;
+    for (auto& f : foxholes) if (f.owner == u.id) f.owner = -1;
+}
+
+bool Game::orderDig(int ui) {
+    if (ui < 0 || ui >= (int)units.size()) return false;
+    Unit& u = units[ui];
+    if (!u.alive || u.kind != UK_INF || u.team != 0 || u.troops.empty()) return false;
+    if (inTrench(*this, u.x, u.y)) return false;
+    clearOrder(u);
+    u.order = ORD_DIG;
+    u.hasMove = false;
+    u.hasPost = true; u.postX = u.x; u.postY = u.y;
+    float ca = std::cos(u.facing), sa = std::sin(u.facing);
+    float minDepth = 1;
+    for (int i = 0; i < (int)u.troops.size(); i++) {
+        Soldier& m = u.troops[i];
+        float lx, ly;
+        slotOffset(u, i, lx, ly);
+        float hx = std::clamp(u.x + lx * ca - ly * sa, 0.3f, MAP_W - 0.3f), hy = std::clamp(u.y + lx * sa + ly * ca, 0.3f, MAP_H - 0.3f);
+        Foxhole* fh = nullptr; // an empty foxhole close by is taken over
+        for (auto& f : foxholes)
+            if (f.owner < 0 && std::hypot(f.x - hx, f.y - hy) < 0.6f) { fh = &f; break; }
+        if (fh) { fh->owner = u.id; hx = fh->x; hy = fh->y; minDepth = std::min(minDepth, fh->depth); }
+        else { foxholes.push_back({hx, hy, 0, u.id}); minDepth = 0; }
+        m.fixed = true; m.hole = true; m.fx = hx; m.fy = hy;
+    }
+    u.dig = minDepth;
+    if (foxholes.size() > 400) foxholes.erase(foxholes.begin(), foxholes.begin() + (foxholes.size() - 400));
+    return true;
+}
+
+int Game::orderCover(const std::vector<int>& uis, float px, float py, float radius) {
+    std::vector<CoverObj> objs;
+    gatherCover(objs);
+    // where the enemy is: the nearest enemy to the spot, else the east
+    float tx = 1, ty = 0, best = 1e9f;
+    for (auto& e : units) {
+        if (!e.alive || e.team != 1) continue;
+        float d = std::hypot(e.x - px, e.y - py);
+        if (d < best && d > 0.5f) { best = d; tx = (e.x - px) / d; ty = (e.y - py) / d; }
+    }
+    std::vector<int> cand;
+    for (int i = 0; i < (int)objs.size(); i++)
+        if (std::hypot(objs[i].x - px, objs[i].y - py) < radius) cand.push_back(i);
+    std::sort(cand.begin(), cand.end(), [&](int a, int b) {
+        return std::hypot(objs[a].x - px, objs[a].y - py) < std::hypot(objs[b].x - px, objs[b].y - py);
+    });
+    std::vector<bool> used(objs.size(), false);
+    for (auto& o : units) // cover already held by other squads
+        for (auto& m : o.troops)
+            if (m.cover)
+                for (int c : cand) if (std::fabs(objs[c].x - m.cx) < 0.05f && std::fabs(objs[c].y - m.cy) < 0.05f) used[c] = true;
+    int placed = 0;
+    for (int ui : uis) {
+        if (ui < 0 || ui >= (int)units.size()) continue;
+        Unit& u = units[ui];
+        if (!u.alive || u.kind != UK_INF || u.team != 0) continue;
+        clearOrder(u);
+        int got = 0, left = 0;
+        float sx = 0, sy = 0;
+        for (auto& m : u.troops) {
+            int pick = -1;
+            for (int c : cand) if (!used[c]) { pick = c; break; }
+            if (pick >= 0) {
+                const CoverObj& o = objs[pick];
+                used[pick] = true;
+                m.cover = true; m.cx = o.x; m.cy = o.y; m.cstr = o.str;
+                m.fixed = true;
+                float back = o.inside ? 0.0f : o.r + 0.22f;
+                m.fx = std::clamp(o.x - tx * back, 0.3f, MAP_W - 0.3f);
+                m.fy = std::clamp(o.y - ty * back, 0.3f, MAP_H - 0.3f);
+                got++;
+            } else { // nothing left: lie down in the open beside the others
+                m.fixed = true;
+                float k = (left + 1) / 2 * ((left % 2) ? 1.0f : -1.0f);
+                m.fx = std::clamp(px - ty * k * 0.9f - tx * 0.4f, 0.3f, MAP_W - 0.3f);
+                m.fy = std::clamp(py + tx * k * 0.9f - ty * 0.4f, 0.3f, MAP_H - 0.3f);
+                left++;
+            }
+            sx += m.fx; sy += m.fy;
+        }
+        if (u.troops.empty()) continue;
+        u.order = ORD_COVER;
+        u.hasMove = true;
+        u.mx = sx / u.troops.size(); u.my = sy / u.troops.size();
+        u.hasFace = true;
+        u.faceAng = std::atan2(ty, tx);
+        placed += got;
+    }
+    return placed;
+}
+
+bool Game::takeCover(int ui) {
+    if (ui < 0 || ui >= (int)units.size()) return false;
+    Unit& u = units[ui];
+    if (!u.alive || u.kind != UK_INF || u.team != 0) return false;
+    if (orderCover({ui}, u.x, u.y, 4.5f) > 0) return true;
+    clearOrder(u); // nothing to hide behind: hit the dirt
+    u.order = ORD_PRONE;
+    u.hasMove = false;
+    u.hasPost = true; u.postX = u.x; u.postY = u.y;
+    return false;
+}
+
+float Game::protection(const Unit& t, float sx, float sy) const {
+    if (t.troops.empty()) return t.order == ORD_PRONE ? 0.3f : 0.0f;
+    float sum = 0;
+    for (auto& m : t.troops) {
+        float p = 0;
+        bool at = !m.fixed || std::hypot(m.x - m.fx, m.y - m.fy) < 0.25f;
+        if (t.order == ORD_PRONE) p = 0.3f;
+        if (at && m.fixed) {
+            if (m.hole) p = std::max(p, 0.62f * t.dig);
+            if (t.order == ORD_COVER) {
+                p = std::max(p, 0.3f); // lying or crouching
+                if (m.cover) {
+                    float ax = m.cx - m.x, ay = m.cy - m.y, bx = sx - m.x, by = sy - m.y;
+                    float la = std::hypot(ax, ay), lb = std::hypot(bx, by);
+                    // the object has to be between him and the shooter (or he lies in it)
+                    if (la < 0.06f || lb < 0.01f || (ax * bx + ay * by) / (la * lb) > 0.35f) p = std::max(p, m.cstr);
+                }
+            }
+        }
+        sum += p;
+    }
+    return sum / t.troops.size();
+}
+
+bool Game::hidden(const Unit& o) const {
+    if (o.moving || time - o.lastFired <= 4.0f) return false;
+    if (o.kind == UK_ATGUN) return true;
+    if (o.kind != UK_INF) return false;
+    return inTrench(*this, o.x, o.y) || (o.order == ORD_DIG && o.dig >= 0.99f) || o.order == ORD_COVER || o.order == ORD_PRONE;
+}
+
+void Game::formation(const std::vector<int>& sel, float px, float py, float fa, std::vector<std::pair<float, float>>& out) const {
+    out.assign(sel.size(), {px, py});
+    if (sel.empty()) return;
+    float fx = std::cos(fa), fy = std::sin(fa), rx = -fy, ry = fx; // forward and across
+    std::vector<int> ord(sel.size());
+    for (size_t i = 0; i < sel.size(); i++) ord[i] = (int)i;
+    // keep the units' left-to-right order so they don't cross paths
+    std::sort(ord.begin(), ord.end(), [&](int a, int b) {
+        const Unit& ua = units[sel[a]]; const Unit& ub = units[sel[b]];
+        return ua.x * rx + ua.y * ry < ub.x * rx + ub.y * ry;
+    });
+    auto width = [&](const Unit& u) { return u.kind == UK_INF ? std::max(1.4f, u.men * 0.95f) + 0.7f : 2.0f; };
+    const int perRow = 6;
+    for (size_t r0 = 0; r0 < ord.size(); r0 += perRow) {
+        size_t r1 = std::min(ord.size(), r0 + perRow);
+        float total = 0;
+        for (size_t k = r0; k < r1; k++) total += width(units[sel[ord[k]]]);
+        float off = -total * 0.5f, back = (float)(r0 / perRow) * 2.4f;
+        for (size_t k = r0; k < r1; k++) {
+            float w = width(units[sel[ord[k]]]);
+            float c = off + w * 0.5f;
+            off += w;
+            out[ord[k]] = {std::clamp(px + rx * c - fx * back, 0.5f, MAP_W - 0.5f), std::clamp(py + ry * c - fy * back, 0.5f, MAP_H - 0.5f)};
+        }
+    }
 }

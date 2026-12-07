@@ -810,6 +810,19 @@ void drawSoldier(Iso& iso, float x, float y, float z, float facing, int faction,
             }
             gunA = P(0.12f, -0.05f, 0.22f); gunB = P(weapon == W_ATRIFLE ? 2.0f : 1.3f, -0.05f, 0.26f);
             break;
+        case SP_DIG: { // kneeling, driving an entrenching tool into the ground
+            float sw = std::sin(phase);
+            pelvis = P(-0.1f, 0, 0.55f); chest = P(0.2f, 0, 0.97f); neck = P(0.28f, 0, 1.04f); head = P(0.37f, 0, 1.1f);
+            hip[0] = P(-0.1f, 0.1f, 0.55f); knee[0] = P(0.32f, 0.13f, 0.5f); ank[0] = P(0.3f, 0.14f, 0.08f); toe[0] = ank[0] + P(0.15f, 0, -0.04f);
+            hip[1] = P(-0.1f, -0.1f, 0.55f); knee[1] = P(-0.1f, -0.12f, 0.06f); ank[1] = P(-0.5f, -0.13f, 0.12f); toe[1] = ank[1] + P(-0.1f, 0, -0.08f);
+            sh[0] = P(0.18f, 0.19f, 0.97f); sh[1] = P(0.18f, -0.19f, 0.97f);
+            float hz = 0.6f + 0.2f * sw, hx = 0.48f + 0.1f * sw;
+            hand[0] = P(hx, 0.05f, hz); hand[1] = P(hx - 0.14f, -0.04f, hz + 0.2f);
+            el[0] = P(0.3f, 0.24f, 0.74f + 0.1f * sw); el[1] = P(0.2f, -0.26f, 0.86f + 0.1f * sw);
+            gunA = hand[1] + P(-0.04f, 0, 0.06f);
+            gunB = P(hx + 0.3f, 0.02f, 0.04f + 0.18f * std::max(0.0f, sw));
+            break;
+        }
         case SP_DEAD: { // lying on his back, limbs sprawled, the rifle dropped beside him
             horizontalBody = true;
             pelvis = P(-0.45f, 0, 0.1f); chest = P(0.05f, 0, 0.12f); neck = P(0.15f, 0, 0.12f); head = P(0.28f, 0.05f, 0.12f);
@@ -879,6 +892,10 @@ void drawSoldier(Iso& iso, float x, float y, float z, float facing, int faction,
     // weapon
     if (pose == SP_LOADER) {
         iso.cyl(f, P(0.18f, 0, 0.74f), P(0.62f, 0, 0.72f), 0.05f * k, 0.03f * k, 6, M(Color(0.75f, 0.6f, 0.25f))); // brass shell
+    } else if (pose == SP_DIG) { // entrenching tool: wooden haft, steel blade
+        P3 bl = gunA + (gunB - gunA) * 0.78f;
+        iso.rod(f, gunA, bl, 0.04f * k, wood);
+        iso.rod(f, bl, gunB, 0.12f * k, metal);
     } else if (gun) {
         if (weapon == W_MG) {
             iso.rod(f, gunA, gunB, 0.08f * k, metal);

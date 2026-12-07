@@ -1,6 +1,7 @@
 // Batched OpenGL 1.1 renderer with a depth buffer, procedural textures and a camera that is either isometric
 // (the design preview) or a free 3D perspective camera (the game view).
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -41,6 +42,9 @@ struct Camera {
     float ux = 0, uy = 0, uz = 1;            // up
     float fx = 0, fy = 1, fz = 0;            // forward
     float focal = 600, dist = 20;
+    // shadow pass: every point is projected onto the ground along the sun before it is drawn
+    bool shadow = false;
+    float sdx = 0.57f, sdy = -0.80f; // ground offset per unit of height (matches the sun in shadeFor)
 
     void update() {
         if (!persp) return;
@@ -53,6 +57,10 @@ struct Camera {
         ux = -sp * cy; uy = -sp * sy; uz = cp;
     }
     V2 toScreen(float gx, float gy, float z = 0) const {
+        if (shadow) {
+            float h = std::max(0.0f, z);
+            gx -= h * sdx; gy -= h * sdy; z = 0.006f;
+        }
         if (!persp) {
             float wx = (gx - gy) * TILE_HW;
             float wy = (gx + gy) * TILE_HH - z * Z_PX;
@@ -98,6 +106,7 @@ struct Camera {
     }
     // does a surface normal at p face the viewer?
     bool facing(float nx, float ny, float nz, float px, float py, float pz) const {
+        if (shadow) return true; // the whole mesh casts its shadow, not only the side we see
         if (!persp) return nx + ny + nz >= 0;
         return nx * (ex - px) + ny * (ey - py) + nz * (ez - pz) >= 0;
     }
@@ -120,7 +129,7 @@ struct Vtx {
     uint8_t r, g, b, a;
 };
 
-enum DrawMode { DM_OPAQUE, DM_TRANSLUCENT, DM_2D };
+enum DrawMode { DM_OPAQUE, DM_TRANSLUCENT, DM_2D, DM_SHADOW };
 
 class Batch {
 public:
@@ -137,6 +146,7 @@ public:
     void quadT4(int tex, V2 a, V2 b, V2 c, V2 d, const float* uv, Color ca, Color cb, Color cc, Color cd);
     void flush();
     int fbw = 0, fbh = 0, w = 0, h = 0;
+    Color shadowCol = Color(0.03f, 0.04f, 0.07f, 0.5f); // DM_SHADOW: every triangle is this colour, each pixel darkened once
 
 private:
     std::vector<Vtx> v_[TX_COUNT];

@@ -113,7 +113,45 @@ static void topBar(App& a) {
     tog("Armory", a.showArmory);
     tog("Design Bureau", a.showDesign);
     tog("Help", a.showHelp);
+    tog("Options", a.showOptions);
     ImGui::NewLine();
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------ options
+void loadOptions(App& a) {
+    FILE* f = fopen("iron_arsenal.cfg", "r");
+    if (!f) return;
+    char key[64];
+    int v;
+    while (fscanf(f, " %63[^=]=%d", key, &v) == 2) {
+        if (!strcmp(key, "shadows")) a.shadows = std::clamp(v, 0, 2);
+        else if (!strcmp(key, "scenery")) a.scenery = v != 0;
+    }
+    fclose(f);
+}
+
+void saveOptions(const App& a) {
+    FILE* f = fopen("iron_arsenal.cfg", "w");
+    if (!f) return;
+    fprintf(f, "shadows=%d\nscenery=%d\n", a.shadows, a.scenery ? 1 : 0);
+    fclose(f);
+}
+
+static void optionsWindow(App& a) {
+    ImGui::SetNextWindowPos(ImVec2(ui(620), ui(40)), uiCond("options"));
+    ImGui::SetNextWindowSize(ImVec2(ui(360), 0), uiCond("options"));
+    if (!ImGui::Begin("Options", &a.showOptions, ImGuiWindowFlags_NoCollapse)) { ImGui::End(); return; }
+    ImGui::TextColored(ImVec4(1, 0.85f, 0.5f, 1), "Graphics");
+    const char* sh[] = {"Off", "Soft blobs (fastest)", "Real-time from the sun"};
+    bool ch = false;
+    ImGui::SetNextItemWidth(ui(200));
+    ch |= ImGui::Combo("Shadows", &a.shadows, sh, 3);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Real-time: every building, tree, vehicle and soldier casts its true shadow.\nDraws the scene twice; pick blobs on a slow computer.");
+    ch |= ImGui::Checkbox("Countryside scenery (farms, woods)", &a.scenery);
+    if (ch) saveOptions(a);
+    ImGui::TextDisabled("Saved in iron_arsenal.cfg");
     ImGui::End();
 }
 
@@ -361,6 +399,17 @@ static void inspector(App& a) {
         std::map<std::string, int> counts;
         for (auto& u : g.units) if (u.selected) counts[u.name]++;
         for (auto& kv : counts) ImGui::BulletText("%dx %s", kv.second, kv.first.c_str());
+        {   // infantry orders: dig in, take cover
+            int infSel = 0;
+            for (auto& u : g.units) if (u.selected && u.team == 0 && u.kind == UK_INF) infSel++;
+            if (infSel > 0) {
+                if (ImGui::Button("Dig foxholes (G)")) orderDigSelected(a);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Each man digs a foxhole where he stands (about 20 s).\nDug-in men are hard to hit and hard to spot. Moving off leaves the holes for later.");
+                ImGui::SameLine();
+                if (ImGui::Button("Take cover (V)")) orderCoverSelected(a);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The men run to the nearest rocks, walls, hedges, trees, craters, wrecks or foxholes\nand get down behind them, facing the enemy. With nothing nearby they go prone.\nOr right-click next to cover to send them into it.");
+            }
+        }
         {   // split one rifle squad in two, or merge selected rifle squads
             std::vector<int> rifles;
             for (int i = 0; i < (int)g.units.size(); i++) {
@@ -385,7 +434,15 @@ static void inspector(App& a) {
             for (auto& u : g.units) {
                 if (!u.selected) continue;
                 ImGui::Text("HP %d/%d", (int)u.hp, (int)u.maxHp);
-                if (u.kind == UK_INF) ImGui::Text("Men %d/%d", u.men, u.maxMen);
+                if (u.kind == UK_INF) {
+                    ImGui::Text("Men %d/%d", u.men, u.maxMen);
+                    int inCover = 0;
+                    for (auto& m : u.troops) if (m.cover && std::hypot(m.x - m.fx, m.y - m.fy) < 0.25f) inCover++;
+                    if (u.order == ORD_DIG && u.dig < 1) ImGui::TextColored(ImVec4(1, 0.75f, 0.4f, 1), "Digging foxholes: %d%%", (int)(u.dig * 100));
+                    else if (u.order == ORD_DIG) ImGui::TextColored(ImVec4(1, 0.75f, 0.4f, 1), "Dug in (foxholes)");
+                    else if (u.order == ORD_COVER) ImGui::TextColored(ImVec4(0.5f, 0.85f, 1, 1), "In cover: %d of %d men", inCover, (int)u.troops.size());
+                    else if (u.order == ORD_PRONE) ImGui::TextColored(ImVec4(0.6f, 0.85f, 1, 1), "Prone");
+                }
                 if (u.kind != UK_INF) {
                     ImGui::Text("Hull front %d mm @ %d deg (%d mm LOS)", (int)u.arm.hf.t, (int)u.arm.hf.a, (int)losThickness(u.arm.hf));
                     ImGui::Text("Hull side %d mm @ %d deg (%d mm LOS)", (int)u.arm.hs.t, (int)u.arm.hs.a, (int)losThickness(u.arm.hs));
@@ -615,6 +672,8 @@ static void helpWindow(App& a) {
     ImGui::BulletText("WASD / arrows / middle-drag: pan.  Mouse wheel: zoom.");
     ImGui::BulletText("Q / E or Shift + middle-drag: rotate the camera.  PageUp / PageDown: tilt.  Home: reset the view.");
     ImGui::BulletText("Squads: each man finds his own place. Select a rifle squad and press Split squad, or select several and Merge squads.");
+    ImGui::BulletText("Right-click: move (green markers show where each man goes). Right-drag: move and face the way you drag.");
+    ImGui::BulletText("G: dig foxholes. V: take cover (or right-click next to rocks, walls, hedges, wrecks). Ctrl+right-click: just move.");
     ImGui::BulletText("Space: pause.  1 / 2 / 3: speed 1x / 2x / 4x.");
     ImGui::BulletText("Left click: select building / unit.  Drag: box-select units.");
     ImGui::BulletText("Right click: move selected units (or cancel building tool).");
@@ -675,6 +734,7 @@ void drawUI(App& a) {
     if (a.showArmory) armoryWindow(a);
     if (a.showDesign) designWindow(a);
     if (a.showHelp) helpWindow(a);
+    if (a.showOptions) optionsWindow(a);
     inspector(a);
     messageLog(a);
     if (a.speed == 0) {

@@ -229,6 +229,55 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
             for (auto& u : g.units) u.selected = false;
         }
     }
+    {   // dig in, take cover, move orders
+        std::vector<int> rif;
+        for (int i = 0; i < (int)g.units.size(); i++)
+            if (g.units[i].team == 0 && g.units[i].kind == UK_INF && g.units[i].w1 == W_RIFLE && g.units[i].men >= 3) rif.push_back(i);
+        if (rif.size() >= 4) {
+            int dId = g.units[rif[0]].id, cId = g.units[rif[1]].id;
+            bool okDig = g.orderDig(rif[0]);
+            const Ruin& r = g.ruins.empty() ? Ruin{70, 20, 2, 2, 0} : g.ruins[0];
+            int inCov = g.orderCover({rif[1]}, r.x + r.w * 0.5f, r.y + r.h * 0.5f, 3.5f);
+            LOGF("== dig ordered=%d, cover ordered: %d men get cover at ruin (%.1f, %.1f), cover objects %d\n", okDig, inCov, r.x, r.y, (int)g.coverStatic.size());
+            for (auto& u : g.units) u.selected = false;
+            // a group move with a heading: the remaining squads line up abreast facing north-east
+            std::vector<int> grp(rif.begin() + 2, rif.end());
+            for (int i : grp) g.units[i].selected = true;
+            issueOrder(a, FRONT_X + 6.0f, 30, true, -0.6f, true);
+            sim(a, win, batch, 1.5f);
+            for (auto& m : a.markers) m.t = 0.35f;
+            a.cam.zoom = 1.3f;
+            a.cam.centerOn(FRONT_X + 5.0f, 29);
+            shot(a, win, batch, dir, "04e_move_orders.png");
+            // right-drag preview
+            a.rmbDown = true; a.rDrag = true; a.rStartX = FRONT_X + 8.0f; a.rStartY = 22; a.hover = {FRONT_X + 10.0f, 20.5f};
+            a.markers.clear();
+            a.cam.centerOn(FRONT_X + 6.0f, 25);
+            shot(a, win, batch, dir, "04f_drag_preview.png");
+            a.rmbDown = a.rDrag = false;
+            for (auto& u : g.units) u.selected = false;
+            sim(a, win, batch, 34);
+            for (auto& u : g.units) {
+                if (u.id == dId) {
+                    LOGF("== dug in: dig=%.2f order=%d, foxholes %d, protection %.2f\n", u.dig, u.order, (int)g.foxholes.size(), g.protection(u, u.x + 8, u.y));
+                    u.selected = true;
+                    a.cam.zoom = 2.6f; a.cam.centerOn(u.x, u.y);
+                    shot(a, win, batch, dir, "04c_foxholes.png");
+                    u.selected = false;
+                }
+                if (u.id == cId) {
+                    int at = 0;
+                    for (auto& m : u.troops) if (m.cover && std::hypot(m.x - m.fx, m.y - m.fy) < 0.25f) at++;
+                    LOGF("== in cover: %d/%d men at their spots, order=%d, protection vs east %.2f, vs west %.2f, hidden=%d\n", at, (int)u.troops.size(), u.order,
+                         g.protection(u, u.x + 10, u.y), g.protection(u, u.x - 10, u.y), g.hidden(u));
+                    u.selected = true;
+                    a.cam.zoom = 2.2f; a.cam.centerOn(u.x, u.y);
+                    shot(a, win, batch, dir, "04d_cover.png");
+                    u.selected = false;
+                }
+            }
+        }
+    }
 
     // 4. armour battle: unlock everything, field AT guns + a tank against armour
     LOGF("== armour test\n");
@@ -263,6 +312,15 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
             a.cam.centerOn(v.x, v.y);
             shot(a, win, batch, dir, v.name);
         }
+        a.cam.yaw = 0.7853982f; a.cam.pitch = 0.72f;
+        const char* sn[3] = {"05j_shadows_off.png", "05k_shadows_blob.png", "05l_shadows_real.png"};
+        for (int k = 0; k < 3; k++) {
+            a.shadows = k;
+            a.cam.yaw = 0.5f; a.cam.pitch = 0.62f; a.cam.zoom = 1.9f;
+            a.cam.centerOn(HQ_X + 7.0f, HQ_Y + 3.0f);
+            shot(a, win, batch, dir, sn[k]);
+        }
+        a.shadows = 2;
         a.cam.yaw = 0.7853982f; a.cam.pitch = 0.72f;
     }
     dumpUnits(g);

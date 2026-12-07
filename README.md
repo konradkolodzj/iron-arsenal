@@ -27,7 +27,10 @@ are generated at startup, so the game has no asset files.
   who is hit falls where he stood and stays on the field for a while.
 - The steam train has turning wheels and moving rods. It slows into the station and then pulls
   away, with smoke and steam.
-- There are smoke, muzzle flashes, burning wrecks, craters, trees and soft shadows.
+- There are smoke, muzzle flashes, burning wrecks, craters and trees.
+- **Shadows** (Options window): *Real-time* projects every building, tree, vehicle and soldier onto the
+  ground along the sun. A stencil buffer darkens each pixel only once, so overlapping shadows don't stack.
+  *Soft blobs* is the cheap fallback, and *Off* turns shadows off. The setting is saved in `iron_arsenal.cfg`.
 
 ## Build
 
@@ -62,7 +65,10 @@ by default, which also works under XWayland. Add `-DGLFW_BUILD_WAYLAND=ON` for n
 | PageUp / PageDown, or Shift + middle-drag up/down | tilt the camera |
 | Home | reset the view |
 | Left click / drag | select building or unit / box-select units |
-| Right click | move selected units (cancels the build tool) |
+| Right click | move selected units (cancels the build tool). Infantry clicked next to cover takes cover there |
+| Right drag | move and face the way you drag (the arrow and everyone's places are shown while you drag) |
+| Ctrl + right click | just move, even next to cover |
+| G / V | selected infantry: dig foxholes / take cover |
 | R | rotate placement (or the selected belt) |
 | X / C / T / Esc | bulldoze / empty belts / set rally point / cancel |
 | Space, 1, 2, 3 | pause, 1x, 2x, 4x speed |
@@ -108,6 +114,18 @@ All parts ─► Assembly hall (selected design) ─► vehicle drives to the ra
   platforms can't take is sent back and refunded.
 - **Armory**: recruit squads with the weapons in stock, buy trucks (they tow AT guns), sell surplus
   (at a loss, so it isn't a money machine). New squads each take their own place around the rally point.
+- **Orders you can see**: a right-click drops a marker at each unit's destination (a ring closing in, and
+  chevrons pointing along the heading). Selected units show a dashed path, and selected squads show
+  where every man will stand. Selection rings change colour: yellow normal, blue in cover, orange dug in.
+- **Dig foxholes (G)**: each man digs a foxhole where he stands, which takes about 20 s (faster with
+  every man at his hole). A finished foxhole stops about 60% of the hits on its man and keeps him hidden
+  like a trench until he fires. The holes stay when the squad moves on, and another squad can reuse them.
+- **Take cover (V)**, as in Call to Arms: each man runs to the nearest rock, ruined wall, hedge, tree,
+  stump, crater, wreck or empty foxhole within about 4 tiles. He gets down on the side away from the
+  enemy, and the squad faces the threat. Cover works against fire from the far side (a wall 65%,
+  a wreck 75%, a hedge 35%). From the flank the men are only lying low (30%). With no cover nearby
+  they go prone. Right-clicking next to cover (blue shields appear under the cursor) sends the squad
+  straight into it. Squads in foxholes or cover hold their position and don't wander after targets.
 - **Split and merge squads**: select one rifle squad and press *Split squad* in the inspector, and half the
   men form a second squad that moves out to the flank. Select several rifle squads and press *Merge squads*
   to join them (at most 10 men in a squad).

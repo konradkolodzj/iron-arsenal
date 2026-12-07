@@ -38,6 +38,15 @@ struct App {
     float boxX0 = 0, boxY0 = 0;
     int lastBeltX = -1, lastBeltY = -1;
     bool panning = false, orbiting = false;
+    // graphics options (saved in iron_arsenal.cfg)
+    int shadows = 2;        // 0 off, 1 soft blobs, 2 real-time (projected from the sun)
+    bool scenery = true;    // farms and woods outside the map
+    bool showOptions = false;
+    // order feedback: markers that pop up where units were sent, right-drag to set the facing
+    struct Marker { float x, y, ang, t; int kind; }; // kind 0 move, 1 take cover, 2 dig in
+    std::vector<Marker> markers;
+    bool rmbDown = false, rDrag = false;
+    float rStartX = 0, rStartY = 0, rSx = 0, rSy = 0; // ground and screen point where the right button went down
     float panX = 0, panY = 0;
     float grabX = 0, grabY = 0; // ground point held while middle-dragging
 
@@ -58,6 +67,13 @@ struct App {
 };
 
 void drawWorld(App& a, Batch& b);
+void loadOptions(App& a);
+void saveOptions(const App& a);
+// send the selected units to (px, py): infantry clicked next to cover takes cover there (unless plain);
+// faced = right-dragged, ang = the heading to take on arrival
+void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain);
+void orderDigSelected(App& a);
+void orderCoverSelected(App& a);
 void drawWorldOverlay(App& a);   // ImGui background-list text & bars
 void drawUI(App& a);
 void drawMenu(App& a);

@@ -296,7 +296,11 @@ static void drawCountryside(App& a, Iso& iso) {
             iso.b.quadT4(tex, a.cam.toScreen(x0, y0), a.cam.toScreen(x1, y0), a.cam.toScreen(x1, y1), a.cam.toScreen(x0, y1), uv,
                          fieldColor(t, x0, y0), fieldColor(t, x1, y0), fieldColor(t, x1, y1), fieldColor(t, x0, y1));
         }
-    // hedgerows along field edges and woods near the map
+}
+
+// hedgerows along field edges and woods near the map
+static void drawCountryTrees(App& a, Iso& iso) {
+    if (!a.cam.persp || !a.scenery) return;
     float tm = 160 * a.cam.zoom + 40;
     for (int y = -40; y < MAP_H + 40; y += 2)
         for (int x = -40; x < MAP_W + 40; x += 2) {
@@ -595,9 +599,24 @@ static void drawRuin(Iso& iso, const Ruin& r) {
     }
 }
 
+static void drawFoxholeRims(App& a, Iso& iso) {
+    Xf w0(0, 0, 0, 0);
+    for (auto& f : a.g.foxholes) {
+        if (f.depth < 0.05f || !onScreen(a.cam, a.cam.toScreen(f.x, f.y), 40 * a.cam.zoom + 10)) continue;
+        Color dirt(0.78f, 0.68f, 0.55f);
+        for (int k = 0; k < 7; k++) { // spoil heaped round the hole, most of it towards the enemy
+            float an = k * 2 * PI_F / 7 + f.x;
+            float r = 0.25f + (std::cos(an) > 0.3f ? 0.03f : 0.0f);
+            float h = (0.02f + 0.04f * f.depth) * (std::cos(an) > 0.3f ? 1.5f : 1.0f);
+            iso.dome(w0, f.x + std::cos(an) * r, f.y + std::sin(an) * r, -0.01f, 0.15f, 0.12f, h, 6, dirt, TX_YARD);
+        }
+    }
+}
+
 static void drawBattlefield(App& a, Iso& iso) {
     Game& g = a.g;
     Xf w0(0, 0, 0, 0);
+    drawFoxholeRims(a, iso);
     float m = 200 * a.cam.zoom + 60;
     for (auto& r : g.ruins)
         if (onScreen(a.cam, a.cam.toScreen(r.x + r.w * 0.5f, r.y + r.h * 0.5f), m)) drawRuin(iso, r);
@@ -658,7 +677,7 @@ static void drawBattlefield(App& a, Iso& iso) {
 }
 
 static void drawFarms(App& a, Iso& iso) {
-    if (!a.cam.persp) return;
+    if (!a.cam.persp || !a.scenery) return;
     Xf w0(0, 0, 0, 0);
     float m = 200 * a.cam.zoom + 60;
     for (int fy = -4; fy <= (MAP_H + 64) / CS_FIELD; fy++)
@@ -1000,10 +1019,16 @@ static void drawUnit(App& a, Iso& iso, const Unit& u) {
             if (!onScreen(a.cam, a.cam.toScreen(m.x, m.y), 60 * a.cam.zoom + 20)) continue;
             bool tr = inTrench(g, m.x, m.y);
             float z = tr ? -0.2f : 0.0f;
+            bool atSpot = m.fixed && std::hypot(m.x - m.fx, m.y - m.fy) < 0.2f;
+            if (atSpot && m.hole) { z = -0.12f * u.dig; tr = u.dig > 0.6f; } // standing in his foxhole
             int weapon = W_RIFLE, pose;
             bool special = i == 0 && (u.w1 == W_MG || u.w1 == W_ATRIFLE);
             if (special) weapon = u.w1;
             if (m.moving) pose = SP_WALK;
+            else if (u.order == ORD_DIG && atSpot && m.hole && u.dig < 1) pose = SP_DIG;
+            else if (atSpot && m.hole && u.dig > 0.6f) pose = engaged || special ? SP_AIM : SP_KNEEL;
+            else if (u.order == ORD_PRONE || (u.order == ORD_COVER && atSpot && !m.cover)) pose = SP_PRONE;
+            else if (u.order == ORD_COVER && atSpot) pose = special ? SP_PRONE : (engaged && (i + u.id) % 2 ? SP_AIM : SP_KNEEL);
             else if (special) pose = tr ? SP_AIM : SP_PRONE;
             else if (engaged) pose = tr ? SP_AIM : ((i + u.id) % 3 == 0 ? SP_PRONE : (i % 2 ? SP_KNEEL : SP_AIM));
             else pose = SP_STAND;
@@ -1062,6 +1087,170 @@ static P3 muzzleOf(const Unit& u) {
     return {u.x + fx + ca * l, u.y + fy + sa * l, L.trackH + L.hullH + 0.07f * L.turretS};
 }
 
+// ------------------------------------------------------------------ real-time shadows
+// Everything that stands up is drawn a second time, flattened onto the ground along the sun, in one
+// colour. The stencil buffer makes each pixel darken once however many triangles cover it, and the
+// depth test keeps the shadow off anything standing higher than the ground (it shows on the ground only).
+static void drawShadowPass(App& a, Iso& iso, Batch& b) {
+    Game& g = a.g;
+    size_t nGlow = g_glows.size();
+    a.cam.shadow = true;
+    b.mode(DM_SHADOW);
+    float bm = 300 * a.cam.zoom + 60;
+    for (int i = 0; i < (int)g.buildings.size(); i++) {
+        const Building& bd = g.buildings[i];
+        if (!bd.alive || bd.type == B_BELT || bd.type == B_TRENCH) continue;
+        if (!onScreen(a.cam, a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f), bm)) continue;
+        drawBuilding(a, iso, i);
+    }
+    drawVegetation(a, iso);
+    drawBattlefield(a, iso);
+    drawFarms(a, iso);
+    drawCountryTrees(a, iso);
+    drawTrainModel(iso, g.train);
+    for (auto& w : g.wrecks) {
+        if (!onScreen(a.cam, a.cam.toScreen(w.x, w.y), 160 * a.cam.zoom)) continue;
+        ModelFx fx;
+        fx.burnt = 1;
+        if (w.look.kind == LK_ATGUN) drawATGunModel(iso, w.look, w.x, w.y, w.facing, w.turret + 0.3f, 0, fx);
+        else drawVehicleModel(iso, w.look, w.x, w.y, w.facing, w.turret, 0, fx);
+    }
+    for (auto& u : g.units) {
+        if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 160 * a.cam.zoom + (u.kind == UK_INF ? 80 : 0))) continue;
+        drawUnit(a, iso, u);
+    }
+    {   // the rally flag
+        float rx = g.rallyX, ry = g.rallyY;
+        Xf w0(0, 0, 0, 0);
+        iso.cyl(w0, {rx, ry, 0}, {rx, ry, 1.0f}, 0.02f, 0.02f, 5, Color(0.2f, 0.2f, 0.2f));
+        P3 fl[3] = {{rx, ry, 1.0f}, {rx, ry, 0.72f}, {rx + 0.3f, ry - 0.3f, 0.86f}};
+        iso.face(fl, 3, Color(0.3f, 0.6f, 1.0f));
+    }
+    b.mode(DM_TRANSLUCENT);
+    a.cam.shadow = false;
+    g_glows.resize(nGlow); // the shadow pass must not add a second set of glows
+}
+
+// ------------------------------------------------------------------ order feedback
+static void groundRing(Iso& iso, float x, float y, float r, float w, Color c, int segs = 28) {
+    for (int i = 0; i < segs; i++) {
+        float a0 = i * 2 * PI_F / segs, a1 = (i + 1) * 2 * PI_F / segs;
+        iso.line3(x + std::cos(a0) * r, y + std::sin(a0) * r, 0.02f, x + std::cos(a1) * r, y + std::sin(a1) * r, 0.02f, w, c);
+    }
+}
+static void groundArrow(Iso& iso, float x0, float y0, float x1, float y1, float w, Color c) {
+    float dx = x1 - x0, dy = y1 - y0, l = std::hypot(dx, dy);
+    if (l < 0.05f) return;
+    dx /= l; dy /= l;
+    iso.line3(x0, y0, 0.025f, x1, y1, 0.025f, w, c);
+    float hl = std::min(0.5f, l * 0.4f);
+    iso.line3(x1, y1, 0.025f, x1 - dx * hl - dy * hl * 0.6f, y1 - dy * hl + dx * hl * 0.6f, 0.025f, w, c);
+    iso.line3(x1, y1, 0.025f, x1 - dx * hl + dy * hl * 0.6f, y1 - dy * hl - dx * hl * 0.6f, 0.025f, w, c);
+}
+// a little shield where a man will take cover
+static void coverGlyph(Iso& iso, float x, float y, Color c) {
+    const float s = 0.16f;
+    iso.line3(x - s, y - s, 0.03f, x + s, y - s, 0.03f, 0.05f, c);
+    iso.line3(x + s, y - s, 0.03f, x, y + s * 1.3f, 0.03f, 0.05f, c);
+    iso.line3(x, y + s * 1.3f, 0.03f, x - s, y - s, 0.03f, 0.05f, c);
+}
+
+static void drawOrders(App& a, Iso& iso) {
+    Game& g = a.g;
+    const Color cMove(0.45f, 1, 0.45f), cCover(0.45f, 0.8f, 1), cDig(1, 0.72f, 0.35f);
+    // pop-up markers where units were just sent: a ring that shrinks onto the spot, chevrons along the heading
+    for (auto& m : a.markers) {
+        float k = std::clamp(m.t / 1.4f, 0.0f, 1.0f), al = 1 - k;
+        Color c = m.kind == 1 ? cCover : m.kind == 2 ? cDig : cMove;
+        float r = 0.3f + 0.9f * (1 - std::min(1.0f, m.t / 0.25f)) + 0.08f * std::sin(m.t * 12);
+        groundRing(iso, m.x, m.y, r, 0.07f, c.withA(0.95f * al));
+        groundRing(iso, m.x, m.y, 0.12f, 0.06f, c.withA(al));
+        groundDecal(iso, TX_PUFF, m.x, m.y, 0.6f, 0.6f, 0, 0.005f, c.withA(0.35f * al));
+        if (m.kind == 0) {
+            float ca = std::cos(m.ang), sa = std::sin(m.ang);
+            for (int j = 0; j < 2; j++) {
+                float o = 0.45f + j * 0.25f + 0.15f * std::fmod(m.t * 2, 1.0f);
+                float cx = m.x + ca * o, cy = m.y + sa * o;
+                iso.line3(cx, cy, 0.03f, cx - ca * 0.18f - sa * 0.18f, cy - sa * 0.18f + ca * 0.18f, 0.03f, 0.06f, c.withA(al));
+                iso.line3(cx, cy, 0.03f, cx - ca * 0.18f + sa * 0.18f, cy - sa * 0.18f - ca * 0.18f, 0.03f, 0.06f, c.withA(al));
+            }
+        }
+    }
+    // selected units: a flowing dashed path to where they are going and their places there
+    float flow = std::fmod(a.realTime * 1.5f, 1.0f);
+    for (auto& u : g.units) {
+        if (!u.selected || u.team != 0) continue;
+        if (u.hasMove) {
+            float dx = u.mx - u.x, dy = u.my - u.y, l = std::hypot(dx, dy);
+            if (l > 0.3f) {
+                float ux = dx / l, uy = dy / l;
+                for (float t = flow * 0.7f; t < l - 0.3f; t += 0.7f) {
+                    float t1 = std::min(l - 0.3f, t + 0.35f);
+                    iso.line3(u.x + ux * t, u.y + uy * t, 0.025f, u.x + ux * t1, u.y + uy * t1, 0.025f, 0.06f, (u.order == ORD_COVER ? cCover : cMove).withA(0.8f));
+                }
+            }
+            groundRing(iso, u.mx, u.my, 0.3f, 0.05f, cMove.withA(0.85f), 20);
+        }
+        if (u.kind != UK_INF) continue;
+        float fa = u.hasFace ? u.faceAng : (u.hasMove ? std::atan2(u.my - u.y, u.mx - u.x) : u.facing);
+        float ca = std::cos(fa), sa = std::sin(fa);
+        for (int i = 0; i < (int)u.troops.size(); i++) {
+            const Soldier& m = u.troops[i];
+            if (m.fixed) {
+                bool there = std::hypot(m.x - m.fx, m.y - m.fy) < 0.2f;
+                if (m.cover) coverGlyph(iso, m.fx, m.fy, cCover.withA(there ? 0.55f : 0.95f));
+                else if (m.hole) groundRing(iso, m.fx, m.fy, 0.18f, 0.04f, cDig.withA(there ? 0.5f : 0.9f), 12);
+                else groundRing(iso, m.fx, m.fy, 0.12f, 0.04f, cCover.withA(0.7f), 10);
+                if (!there) iso.line3(m.x, m.y, 0.02f, m.fx, m.fy, 0.02f, 0.03f, cCover.withA(0.5f));
+            } else if (u.hasMove) {
+                float lx, ly;
+                Game::slotOffset(u, i, lx, ly);
+                groundRing(iso, u.mx + lx * ca - ly * sa, u.my + lx * sa + ly * ca, 0.1f, 0.04f, cMove.withA(0.7f), 10);
+            }
+        }
+    }
+    bool anyInf = false, anySel = false;
+    std::vector<int> sel;
+    for (int i = 0; i < (int)g.units.size(); i++)
+        if (g.units[i].selected && g.units[i].team == 0) { sel.push_back(i); anySel = true; anyInf |= g.units[i].kind == UK_INF; }
+    // right-drag: the heading arrow and where everyone will stand
+    if (a.rmbDown && a.rDrag && anySel) {
+        float fa = std::atan2(a.hover.y - a.rStartY, a.hover.x - a.rStartX);
+        groundArrow(iso, a.rStartX, a.rStartY, a.hover.x, a.hover.y, 0.09f, cMove.withA(0.9f));
+        std::vector<std::pair<float, float>> dst;
+        g.formation(sel, a.rStartX, a.rStartY, fa, dst);
+        float ca = std::cos(fa), sa = std::sin(fa);
+        for (size_t k = 0; k < sel.size(); k++) {
+            const Unit& u = g.units[sel[k]];
+            float x = dst[k].first, y = dst[k].second;
+            if (u.kind == UK_INF) {
+                for (int i = 0; i < u.men; i++) {
+                    float lx, ly;
+                    Game::slotOffset(u, i, lx, ly);
+                    groundRing(iso, x + lx * ca - ly * sa, y + lx * sa + ly * ca, 0.11f, 0.045f, cMove.withA(0.8f), 10);
+                }
+            } else {
+                float len = u.kind == UK_VEHICLE ? u.look.len * 0.5f : 0.45f, wid = u.kind == UK_VEHICLE ? u.look.wid * 0.5f : 0.4f;
+                P3 c4[4] = {{len, wid, 0}, {-len, wid, 0}, {-len, -wid, 0}, {len, -wid, 0}};
+                for (int i = 0; i < 4; i++) {
+                    P3 p0 = c4[i], p1 = c4[(i + 1) % 4];
+                    iso.line3(x + p0.x * ca - p0.y * sa, y + p0.x * sa + p0.y * ca, 0.025f, x + p1.x * ca - p1.y * sa, y + p1.x * sa + p1.y * ca, 0.025f, 0.05f, cMove.withA(0.8f));
+                }
+                groundArrow(iso, x, y, x + ca * (len + 0.3f), y + sa * (len + 0.3f), 0.05f, cMove.withA(0.8f));
+            }
+        }
+    } else if (anyInf && !a.rmbDown && a.tool == B_NONE && !a.bulldoze && !a.clearMode && !a.rallyMode && a.hx >= 0) {
+        // cover under the cursor: a right-click here sends the infantry into it
+        std::vector<CoverObj> objs;
+        g.gatherCover(objs);
+        bool near = false;
+        for (auto& o : objs) if (std::hypot(o.x - a.hover.x, o.y - a.hover.y) < 1.3f) { near = true; break; }
+        if (near)
+            for (auto& o : objs)
+                if (std::hypot(o.x - a.hover.x, o.y - a.hover.y) < 3.0f) coverGlyph(iso, o.x, o.y, cCover.withA(0.85f));
+    }
+}
+
 // ------------------------------------------------------------------ main
 void drawWorld(App& a, Batch& b) {
     Game& g = a.g;
@@ -1075,6 +1264,7 @@ void drawWorld(App& a, Batch& b) {
     b.mode(DM_OPAQUE);
     drawGround(a, iso);
     drawCountryside(a, iso);
+    drawCountryTrees(a, iso);
     float bm = 300 * a.cam.zoom + 60;
     for (int i = 0; i < (int)g.buildings.size(); i++) {
         const Building& bd = g.buildings[i];
@@ -1119,13 +1309,15 @@ void drawWorld(App& a, Batch& b) {
     for (auto& u : g.units) {
         if (!u.selected) continue;
         if (u.kind == UK_INF && !u.troops.empty()) {
+            Color rc = u.order == ORD_COVER ? Color(0.45f, 0.8f, 1, 1) : u.order == ORD_DIG ? Color(1, 0.65f, 0.3f, 1)
+                     : u.order == ORD_PRONE ? Color(0.7f, 0.9f, 1, 1) : Color(1, 0.9f, 0.2f, 1);
             for (auto& m : u.troops) {
                 V2 p[10];
                 for (int i = 0; i < 10; i++) {
                     float an = i * 2 * PI_F / 10;
                     p[i] = a.cam.toScreen(m.x + std::cos(an) * 0.26f, m.y + std::sin(an) * 0.26f, 0.02f);
                 }
-                for (int i = 0; i < 10; i++) b.line(p[i], p[(i + 1) % 10], 1.5f, Color(1, 0.9f, 0.2f, 1));
+                for (int i = 0; i < 10; i++) b.line(p[i], p[(i + 1) % 10], 1.5f, rc);
             }
             continue;
         }
@@ -1143,8 +1335,14 @@ void drawWorld(App& a, Batch& b) {
     drawRoad(a, iso);
     drawHaze(a, iso);
     drawGroundDecals(a, iso);
+    for (auto& f : g.foxholes) { // the dark pit of each foxhole
+        if (f.depth < 0.05f || !onScreen(a.cam, a.cam.toScreen(f.x, f.y), 40 * a.cam.zoom + 10)) continue;
+        groundDecal(iso, TX_PUFF, f.x, f.y, 0.42f, 0.4f, f.x * 3, 0.003f, Color(0.42f, 0.33f, 0.22f, 0.7f * f.depth));
+        groundDecal(iso, TX_PUFF, f.x, f.y, 0.2f + 0.06f * f.depth, 0.18f + 0.05f * f.depth, 0, 0.004f, Color(0.07f, 0.05f, 0.04f, 0.9f * f.depth));
+    }
     // soft contact shadows (sun from the upper left: shadows fall right and down the screen)
     for (auto& u : g.units) {
+        if (a.shadows != 1) break;
         if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 120 * a.cam.zoom)) continue;
         if (u.kind == UK_INF) {
             for (auto& m : u.troops) groundDecal(iso, TX_PUFF, m.x - 0.05f, m.y + 0.06f, 0.3f, 0.3f, 0, 0.004f, Color(0, 0, 0, 0.3f));
@@ -1157,6 +1355,7 @@ void drawWorld(App& a, Batch& b) {
         groundDecal(iso, TX_PUFF, w.x, w.y, 1.0f, 0.8f, w.facing, 0.0035f, Color(0.02f, 0.02f, 0.02f, 0.55f)); // scorched earth
     // building shadows: the footprint swept along the sun direction
     for (auto& bd : g.buildings) {
+        if (a.shadows != 1) break;
         if (!bd.alive || bd.type == B_BELT || bd.type == B_TRENCH || bd.type == B_INSERTER) continue;
         float h = BDEFS[bd.type].height;
         if (bd.type == B_PLATFORM) h = 1.2f;
@@ -1167,6 +1366,8 @@ void drawWorld(App& a, Batch& b) {
         for (int i = 0; i < 6; i++) s[i] = a.cam.toScreen(hex[i].x, hex[i].y, hex[i].z);
         for (int i = 1; i < 5; i++) b.tri(s[0], s[i], s[i + 1], Color(0, 0, 0, 0.3f));
     }
+    if (a.shadows == 2) drawShadowPass(a, iso, b);
+    drawOrders(a, iso);
     // front line marker
     iso.line3(FRONT_X, 0, 0.01f, FRONT_X, MAP_H, 0.01f, 2.5f, Color(0.8f, 0.2f, 0.15f, 0.5f));
     // smoke, dust and steam, far to near
