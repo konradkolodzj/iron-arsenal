@@ -253,14 +253,19 @@ struct Game {
     std::vector<Hedgehog> hedgehogs;
     std::vector<Foxhole> foxholes;
     std::vector<CoverObj> coverStatic; // rocks, ruin walls, hedges, trees, craters on the battlefield
+    // the battlefield is generated from this seed: a new one every game
+    unsigned mapSeed = 1;
+    std::string mapReport; // what the scouts say about it
     // the dirt road that winds across the battlefield from the east (centre line, tiles)
-    static float roadY(float x) { return MAP_H * 0.5f + 5.5f * std::sin(x * 0.071f + 0.6f) + 2.5f * std::sin(x * 0.19f + 2.0f); }
+    float roadC = MAP_H * 0.5f, roadA1 = 5.5f, roadF1 = 0.071f, roadP1 = 0.6f, roadA2 = 2.5f, roadF2 = 0.19f, roadP2 = 2.0f;
+    float roadY(float x) const { return roadC + roadA1 * std::sin(x * roadF1 + roadP1) + roadA2 * std::sin(x * roadF2 + roadP2); }
+    std::vector<std::vector<std::pair<float, float>>> lanes; // farm tracks off the road (polylines, tiles)
     std::minstd_rand vrng{777}; // visuals only, keeps the simulation RNG untouched
     void emitPuff(float x, float y, float z, float size, float life, Color c, float vz = 0.35f, float spread = 0.15f);
     void updateVisuals(float dt);
 
     // ---- setup
-    void init(Faction f);
+    void init(Faction f, unsigned seed = 0); // seed 0: a random battlefield
     // ---- queries
     bool inMap(int x, int y) const { return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H; }
     int at(int x, int y) const { return inMap(x, y) ? grid[y * MAP_W + x] : -1; }

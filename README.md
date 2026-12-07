@@ -11,9 +11,21 @@ when it attacks. Survive 12 waves to break the offensive (endless after that).
 **Graphics.** Everything is drawn as lit, textured 3D meshes over a 112×52 map, seen through a free
 perspective camera you can rotate, tilt and zoom. A depth buffer handles the sorting, and all textures
 are generated at startup, so the game has no asset files.
-- The battlefield (everything east of the factory, 63 tiles deep) has a winding dirt road with wheel
-  ruts and a telegraph line, two shelled villages of ruined houses, a belt of barbed wire, anti-tank
-  hedgehogs, hedgerows, rocks and shell-shattered trees.
+- **Every game has its own battlefield** (everything east of the factory, 63 tiles deep), drawn from a
+  random seed. The scouts' report at the start sums it up ("thick woods, heavily shelled; the road runs
+  through 2 villages ...").
+  - The dirt road winds differently each time, with wheel ruts and a telegraph line.
+  - The country can be open fields, copses or thick woods, from lightly to heavily shelled.
+  - 1 to 3 villages of ruined houses straddle the road, with farm lanes and lone farms off it.
+  - There are one or two belts of barbed wire with gaps, 1 to 5 hedgerows, anti-tank hedgehogs (in
+    front of the wire or along the road), rocks, stumps and shell-shattered trees.
+  - The countryside around the map changes with the seed too.
+- **The ground is high resolution**: 1024 px textures (about 2 cm a pixel) with anisotropic filtering.
+  - The grass is painted blade by blade, with clover, small flowers and patches of bare soil.
+  - The factory yard is trodden dirt with pebbles, cracks and tufts of grass.
+  - The road is wet mud with puddles, clods, stones and boot prints.
+  - Close up, single blades of grass stand out of the turf, green and dry ones, and sway in the wind
+    (they fade in as you zoom in).
 - Around the map lies open countryside out to the horizon: a patchwork of meadows, wheat with haystacks,
   ploughed fields and woods, with farms, hedges and a sky that fades into haze.
 - Vehicles are modelled from their real layouts: sloped or boxy hulls, tracks that scroll as they
@@ -227,7 +239,9 @@ bigger when the window is bigger (maximised on a 1440p screen it is 160%), down 
 All of these write a log (and some screenshots) into `<dir>`:
 
 - `iron_arsenal --autotest <dir>`: scripted self-test of building, belts, trains, assembly, a first battle,
-  splitting and merging a squad, and screenshots from several camera angles.
+  splitting and merging a squad, and screenshots from several camera angles, close-ups of the ground, and four
+  random battlefields seen from above (their scouts' reports and contents go into `autotest.log`). The tests
+  all play on one fixed battlefield seed so their results can be compared run to run.
 - `iron_arsenal --duel <dir> [su]`: 13 combat scenarios × 12 trials each, reporting win rates and how many
   hits on armour penetrated, ricocheted or failed to penetrate (combat balance; `su` plays the Soviet side).
 - `iron_arsenal --gallery <dir>`: close-up screenshots of every vehicle, gun, soldier pose, the train and the

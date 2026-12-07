@@ -228,9 +228,69 @@ static void drawVegetation(App& a, Iso& iso) {
         }
 }
 
+// a few single blades of grass standing up out of the turf, swaying in the wind (only when the camera is close)
+static void drawGrassBlades(App& a, Iso& iso) {
+    Game& g = a.g;
+    float t = a.realTime;
+    // a blade is thin and lets light through, so it is not shaded like a solid face: it is drawn with its
+    // own colours, dark at the root (in the turf's shade) and bright at the tip (in the sun)
+    static const float uv[6] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    auto tri = [&](P3 p0, P3 p1, P3 p2, Color c0, Color c1, Color c2) {
+        iso.b.triT(TX_WHITE, a.cam.toScreen(p0.x, p0.y, p0.z), a.cam.toScreen(p1.x, p1.y, p1.z), a.cam.toScreen(p2.x, p2.y, p2.z), uv, c0, c1, c2);
+    };
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = 2; x < MAP_W; x++) {
+            V2 c = a.cam.toScreen(x + 0.5f, y + 0.5f);
+            if (!onScreen(a.cam, c, 40)) continue;
+            float z = a.cam.zoomAt(c);
+            float lod = std::clamp((z - 1.2f) / 1.6f, 0.0f, 1.0f); // fade in as the camera comes closer
+            if (lod <= 0) continue;
+            uint8_t d = g.decor[y * MAP_W + x];
+            if (d == 1 || d == 3 || d == DC_ROAD || d == DC_RUIN || d == DC_HEDGE) continue;
+            if (g.at(x, y) >= 0) continue;
+            bool field = x >= FRONT_X;
+            float hn = hash2(x * 3 + 1, y * 5 + 2);
+            int n = field ? 2 + (int)(hn * 3.99f) : (hn < 0.3f ? 1 : 0); // tufts on this tile (the factory yard is mostly bare)
+            n = (int)std::ceil(n * lod - 0.01f);
+            if (n <= 0) continue;
+            Color tint = groundTint(x + 0.5f, y + 0.5f, true);
+            for (int k = 0; k < n; k++) {
+                float tx = x + 0.08f + 0.84f * hash2(x * 7 + k * 13, y * 3 + 1), ty = y + 0.08f + 0.84f * hash2(x * 5 + 2, y * 11 + k * 7);
+                float th = hash2(x + k * 31, y * 7 + k);
+                int nb = 3 + (int)(th * 5);
+                float hgt = 0.06f + 0.075f * hash2(x * 13 + k, y + 3 * k);  // 25-60 cm
+                bool dry = hash2(x * 2 + k, y * 9) < 0.25f;
+                auto tinted = [&](Color c, float f) { return Color(c.r * tint.r * f, c.g * tint.g * f, c.b * tint.b * f); };
+                float wind = std::sin(t * 1.6f + tx * 0.9f + ty * 0.6f) * 0.5f + std::sin(t * 2.7f + tx * 2.1f) * 0.25f;
+                for (int b = 0; b < nb; b++) {
+                    float an = hash2(x * 17 + b, y * 19 + k * 5 + b) * 2 * PI_F;
+                    float rr = 0.014f * hash2(x + b * 3, y + k * 11);
+                    float bx = tx + std::cos(an) * rr, by = ty + std::sin(an) * rr;
+                    float bh = hgt * (0.65f + 0.45f * hash2(x * 3 + b, y * 23 + k));
+                    float lean = bh * (0.12f + 0.35f * hash2(x + b * 7, y * 5 + k * 3)); // leaning out of the tuft
+                    float lx = std::cos(an) * lean, ly = std::sin(an) * lean;
+                    float sway = bh * 0.18f * wind;
+                    float wx = -std::sin(an) * 0.007f, wy = std::cos(an) * 0.007f; // half width at the root
+                    float br = 0.85f + 0.3f * hash2(x * 29 + b, y * 31 + k);         // each blade a little different
+                    Color low = tinted(dry ? Color(0.40f, 0.37f, 0.21f) : Color(0.22f, 0.31f, 0.12f), br);
+                    Color mid = tinted(dry ? Color(0.58f, 0.54f, 0.32f) : Color(0.36f, 0.48f, 0.19f), br);
+                    Color tip = tinted(dry ? Color(0.74f, 0.69f, 0.44f) : Color(0.56f, 0.68f, 0.30f), br);
+                    P3 r0{bx - wx, by - wy, 0}, r1{bx + wx, by + wy, 0};
+                    float mx = bx + lx * 0.4f + sway * 0.3f, my = by + ly * 0.4f + sway * 0.2f, mz = bh * 0.55f;
+                    P3 m0{mx - wx * 0.7f, my - wy * 0.7f, mz}, m1{mx + wx * 0.7f, my + wy * 0.7f, mz};
+                    P3 tp{bx + lx + sway, by + ly + sway * 0.6f, bh};
+                    tri(r0, r1, m1, low, low, mid);
+                    tri(r0, m1, m0, low, mid, mid);
+                    tri(m0, m1, tp, mid, mid, tip);
+                }
+            }
+        }
+}
+
 // ------------------------------------------------------------------ sky and the countryside around the map
 static const Color HAZE(0.70f, 0.74f, 0.72f);
 static const int CS_R = 128, CS_CELL = 4, CS_FIELD = 16;
+static int s_fieldSeed = 0; // from the battlefield seed: the farms around the map change with it
 
 // distance (tiles) from the map rectangle
 static float outsideMap(float x, float y) {
@@ -240,7 +300,7 @@ static float outsideMap(float x, float y) {
 // field type of the countryside cell holding (x, y): 0 meadow, 1 wheat, 2 ploughed, 3 pasture, 4 woods
 static int fieldType(float x, float y) {
     int fx = (int)std::floor(x / CS_FIELD), fy = (int)std::floor(y / CS_FIELD);
-    float h = hash2(fx * 7 + 3, fy * 13 + 1);
+    float h = hash2(fx * 7 + 3 + s_fieldSeed, fy * 13 + 1 + s_fieldSeed * 3);
     if (outsideMap(x, y) < 6) return h < 0.3f ? 4 : 0;
     return h < 0.3f ? 0 : h < 0.45f ? 1 : h < 0.6f ? 2 : h < 0.75f ? 3 : 4;
 }
@@ -308,7 +368,7 @@ static void drawCountryTrees(App& a, Iso& iso) {
             float out = outsideMap(cx, cy);
             if (out < 1.5f) continue;
             if (cx > -3.5f && cx < 5.5f) continue; // keep the railway clear
-            if (cx > FRONT_X - 2 && std::fabs(cy - Game::roadY(cx)) < 2.2f) continue; // and the road
+            if (cx > FRONT_X - 2 && std::fabs(cy - a.g.roadY(cx)) < 2.2f) continue; // and the road
             int t = fieldType(cx, cy);
             bool edgeX = std::fmod(cx + 4096.0f, (float)CS_FIELD) < 1.2f, edgeY = std::fmod(cy + 4096.0f, (float)CS_FIELD) < 1.2f;
             float h = hash2(x + 2, y + 7);
@@ -335,7 +395,7 @@ static void drawRoad(App& a, Iso& iso) {
     float m = 80 * a.cam.zoom + 40;
     auto band = [&](float xa, float xb, float o0, float o1, float al0, float al1, Color c, int tex) {
         auto P = [&](float x, float o, float& ux, float& uy) {
-            float yc = Game::roadY(x), d = (Game::roadY(x + 0.05f) - Game::roadY(x - 0.05f)) / 0.1f;
+            float yc = a.g.roadY(x), d = (a.g.roadY(x + 0.05f) - a.g.roadY(x - 0.05f)) / 0.1f;
             float l = std::sqrt(1 + d * d), nx = -d / l, ny = 1 / l;
             ux = x + nx * o; uy = yc + ny * o;
         };
@@ -350,7 +410,7 @@ static void drawRoad(App& a, Iso& iso) {
     for (float x = x0; x < x1; x += 0.5f) {
         float st = x > MAP_W + 8 ? 2.0f : 0.5f;
         if (st > 0.5f && std::fmod(x - x0, 2.0f) > 0.01f) continue;
-        if (!onScreen(a.cam, a.cam.toScreen(x, Game::roadY(x)), m)) continue;
+        if (!onScreen(a.cam, a.cam.toScreen(x, a.g.roadY(x)), m)) continue;
         float xb = x + st;
         Color road(0.86f, 0.78f, 0.66f), rut(0.42f, 0.36f, 0.3f);
         band(x, xb, -1.15f, -0.75f, 0, 0.85f, road, TX_MUD);
@@ -361,6 +421,42 @@ static void drawRoad(App& a, Iso& iso) {
                 band(x, xb, r * 0.42f - 0.07f, r * 0.42f, 0, 0.55f, rut, TX_WHITE);
                 band(x, xb, r * 0.42f, r * 0.42f + 0.07f, 0.55f, 0, rut, TX_WHITE);
             }
+    }
+}
+
+// farm lanes off the road: two worn wheel tracks with grass between (the lane's polyline, soft edges)
+static void drawLanes(App& a, Iso& iso) {
+    float m = 80 * a.cam.zoom + 40;
+    for (auto& L : a.g.lanes) {
+        size_t n = L.size();
+        if (n < 2) continue;
+        std::vector<float> nx(n), ny(n);
+        for (size_t i = 0; i < n; i++) {
+            size_t i0 = i > 0 ? i - 1 : 0, i1 = std::min(n - 1, i + 1);
+            float dx = L[i1].first - L[i0].first, dy = L[i1].second - L[i0].second, l = std::max(1e-4f, std::hypot(dx, dy));
+            nx[i] = -dy / l; ny[i] = dx / l;
+        }
+        for (size_t i = 0; i + 1 < n; i++) {
+            if (!onScreen(a.cam, a.cam.toScreen(L[i].first, L[i].second), m)) continue;
+            float fadeA = i == 0 ? 0.0f : 1.0f, fadeB = i + 2 == n ? 0.3f : 1.0f; // melts into the road, fades at the end
+            auto band = [&](float o0, float o1, float al0, float al1, Color c, int tex) {
+                float ax0 = L[i].first + nx[i] * o0, ay0 = L[i].second + ny[i] * o0, ax1 = L[i].first + nx[i] * o1, ay1 = L[i].second + ny[i] * o1;
+                float bx0 = L[i + 1].first + nx[i + 1] * o0, by0 = L[i + 1].second + ny[i + 1] * o0;
+                float bx1 = L[i + 1].first + nx[i + 1] * o1, by1 = L[i + 1].second + ny[i + 1] * o1;
+                float s = 0.3f;
+                float uv[8] = {ax0 * s, ay0 * s, bx0 * s, by0 * s, bx1 * s, by1 * s, ax1 * s, ay1 * s};
+                iso.b.quadT4(tex, a.cam.toScreen(ax0, ay0, 0.003f), a.cam.toScreen(bx0, by0, 0.003f), a.cam.toScreen(bx1, by1, 0.003f),
+                             a.cam.toScreen(ax1, ay1, 0.003f), uv, c.withA(al0 * fadeA), c.withA(al0 * fadeB), c.withA(al1 * fadeB), c.withA(al1 * fadeA));
+            };
+            Color road(0.86f, 0.78f, 0.66f);
+            for (int r = -1; r <= 1; r += 2) { // a worn track for each wheel, the middle stays half grassed
+                float c0 = r * 0.36f;
+                band(c0 - 0.24f, c0 - 0.1f, 0, 0.8f, road, TX_MUD);
+                band(c0 - 0.1f, c0 + 0.1f, 0.8f, 0.8f, road, TX_MUD);
+                band(c0 + 0.1f, c0 + 0.24f, 0.8f, 0, road, TX_MUD);
+            }
+            band(-0.12f, 0.12f, 0.25f, 0.25f, road, TX_MUD);
+        }
     }
 }
 
@@ -652,7 +748,7 @@ static void drawBattlefield(App& a, Iso& iso) {
     Color pole(0.38f, 0.3f, 0.22f);
     float px = -1e9f, py = 0, pz = 0;
     for (float x = FRONT_X + 1.0f; x < xEnd; x += 5.0f) {
-        float y = Game::roadY(x) + 1.7f;
+        float y = g.roadY(x) + 1.7f;
         bool down = x < MAP_W && hash2((int)x, 21) < 0.3f;
         V2 sp = a.cam.toScreen(x, y, 0.5f);
         bool vis = onScreen(a.cam, sp, 100 * a.cam.zoom + 40);
@@ -687,7 +783,7 @@ static void drawFarms(App& a, Iso& iso) {
             if (out < 7 || out > 60) continue;
             int t = fieldType(cx, cy);
             if (t == 4 || (cx > -6 && cx < 8)) continue;
-            if (cx > FRONT_X - 2 && std::fabs(cy - Game::roadY(cx)) < 6) continue;
+            if (cx > FRONT_X - 2 && std::fabs(cy - a.g.roadY(cx)) < 6) continue;
             float h = hash2(fx * 5 + 1, fy * 3 + 2);
             if (t == 1) { // haystacks dotted over a wheat field
                 for (int k = 0; k < 6; k++) {
@@ -1255,6 +1351,7 @@ static void drawOrders(App& a, Iso& iso) {
 void drawWorld(App& a, Batch& b) {
     Game& g = a.g;
     Iso iso{a.cam, b};
+    s_fieldSeed = (int)(g.mapSeed % 9973u);
     g_glows.clear();
     // ---- opaque pass (any order; the depth buffer sorts it out)
     if (a.cam.persp) {
@@ -1278,6 +1375,7 @@ void drawWorld(App& a, Batch& b) {
         else drawBuilding(a, iso, i);
     }
     drawVegetation(a, iso);
+    drawGrassBlades(a, iso);
     drawBattlefield(a, iso);
     drawFarms(a, iso);
     drawTrainModel(iso, g.train);
@@ -1333,6 +1431,7 @@ void drawWorld(App& a, Batch& b) {
     // ---- translucent pass: decals, shadows, smoke, flashes, tracers, ghosts
     b.mode(DM_TRANSLUCENT);
     drawRoad(a, iso);
+    drawLanes(a, iso);
     drawHaze(a, iso);
     drawGroundDecals(a, iso);
     for (auto& f : g.foxholes) { // the dark pit of each foxhole

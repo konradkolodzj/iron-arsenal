@@ -11,8 +11,8 @@
 static ImU32 U32(Color c) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a)); }
 static ImVec4 V4(Color c) { return ImVec4(c.r, c.g, c.b, c.a); }
 
-void App::startGame(Faction f) {
-    g.init(f);
+void App::startGame(Faction f, unsigned seed) {
+    g.init(f, seed);
     screen = SCR_GAME;
     cam.zoom = 0.85f;
     cam.centerOn(36, 26);

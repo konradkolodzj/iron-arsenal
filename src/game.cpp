@@ -1,6 +1,7 @@
 #include "game.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -32,30 +33,18 @@ int defaultLimit(Item out) {
 }
 
 // ============================================================ setup
-void Game::init(Faction f) {
+void Game::init(Faction f, unsigned seed) {
     *this = Game();
     faction = f;
     enemyFaction = f == F_GERMANY ? F_USSR : F_GERMANY;
     rng.seed((unsigned)(f * 7919 + 42));
+    if (seed == 0) {
+        std::random_device rd;
+        seed = rd() ^ (unsigned)std::chrono::steady_clock::now().time_since_epoch().count();
+        if (seed == 0) seed = 1;
+    }
+    mapSeed = seed;
     grid.assign(MAP_W * MAP_H, -1);
-    decor.assign(MAP_W * MAP_H, 0);
-    for (int y = 0; y < MAP_H; y++)
-        for (int x = 0; x < MAP_W; x++) {
-            float r = frand(rng, 0, 1);
-            uint8_t d = 0;
-            bool edge = y < 2 || y >= MAP_H - 2;
-            if (x >= FRONT_X + 1) {
-                if (edge && r < 0.35f) d = 5;   // pines along the map edge
-                else if (r < 0.05f) d = 1;      // crater
-                else if (r < 0.085f) d = 2;     // bush
-                else if (r < 0.10f) d = 4;      // tree
-            } else if (x > 3) {
-                if (edge && r < 0.18f) d = 5;
-                else if (r < 0.010f) d = 2;
-                else if (r < 0.016f) d = 4;
-            }
-            decor[y * MAP_W + x] = d;
-        }
     genBattlefield();
     place(B_HQ, HQ_X, HQ_Y, 0, true);
     designs = defaultDesigns(f);
@@ -73,6 +62,7 @@ void Game::init(Faction f) {
     notify(std::string("You command the ") + (f == F_GERMANY ? "German" : "Soviet") + " arsenal. Build a factory, arm your men, hold the line.",
            Color(1, 0.9f, 0.5f));
     notify("Open Help (F1) for a quick start guide.", Color(0.8f, 0.9f, 1));
+    notify(mapReport, Color(0.85f, 0.95f, 0.75f));
 }
 
 void Game::notify(const std::string& s, Color c) {
@@ -123,56 +113,223 @@ static float hashf(int a, int b) {
     return ((h ^ (h >> 16)) & 0xffffff) / 16777215.0f;
 }
 
+// smooth value noise over the map for one battlefield (clumps of woods, shelled ground)
+static float mapNoise(float x, float y, unsigned seed) {
+    int ix = (int)std::floor(x), iy = (int)std::floor(y);
+    float fx = x - ix, fy = y - iy;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    int sa = (int)(seed % 7919u), sb = (int)((seed / 7919u) % 7919u);
+    float a = hashf(ix + sa, iy + sb), b = hashf(ix + 1 + sa, iy + sb), c = hashf(ix + sa, iy + 1 + sb), d = hashf(ix + 1 + sa, iy + 1 + sb);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+}
+
+// A new battlefield from mapSeed: the road's course, villages and farms, woods, hedgerows, farm lanes,
+// shelled ground, the wire and the obstacles all change from game to game.
 void Game::genBattlefield() {
-    ruins.clear(); wire.clear(); hedgehogs.clear();
+    std::mt19937 mr(mapSeed);
+    auto U = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(mr); };
+    auto I = [&](int a, int b) { return std::uniform_int_distribution<int>(a, b)(mr); };
+    ruins.clear(); wire.clear(); hedgehogs.clear(); lanes.clear();
+    decor.assign(MAP_W * MAP_H, 0);
     auto D = [&](int x, int y) -> uint8_t& { return decor[y * MAP_W + x]; };
-    // scattered rocks and shell-shattered trees, thick hedgerows between fields
+    unsigned ns = mr();
+
+    // ---- the road: where it crosses the map and how much it winds
+    roadA1 = U(1.5f, 7.0f); roadF1 = U(0.035f, 0.095f); roadP1 = U(0, 2 * PI_F);
+    roadA2 = U(0.4f, 3.0f); roadF2 = U(0.12f, 0.26f); roadP2 = U(0, 2 * PI_F);
+    float swing = roadA1 + roadA2;
+    roadC = std::clamp(MAP_H * 0.5f + U(-10, 10), 5 + swing, MAP_H - 5 - swing);
+
+    // ---- what kind of country: open or wooded, lightly or heavily shelled, many hedges or few
+    float woodAmt = U(0, 1), shellAmt = U(0.15f, 1), hedgeAmt = U(0, 1);
+    float woodT = 0.80f - 0.22f * woodAmt;
+    int woodTiles = 0;
     for (int y = 0; y < MAP_H; y++)
-        for (int x = FRONT_X + 1; x < MAP_W; x++) {
-            float r = hashf(x, y);
-            if (D(x, y) == 0) {
-                if (r < 0.012f) D(x, y) = DC_ROCK;
-                else if (r < 0.03f && x < FRONT_X + 22) D(x, y) = DC_STUMP;
+        for (int x = 0; x < MAP_W; x++) {
+            float r = U(0, 1);
+            uint8_t d = 0;
+            bool edge = y < 2 || y >= MAP_H - 2;
+            if (x >= FRONT_X + 1) {
+                float wn = mapNoise(x * 0.11f, y * 0.11f, ns) * 0.65f + mapNoise(x * 0.31f, y * 0.31f, ns + 1) * 0.35f;
+                bool inWood = wn > woodT && x > FRONT_X + 6;
+                float sh = std::clamp((mapNoise(x * 0.14f, y * 0.14f, ns + 2) - 0.35f) * 2.5f, 0.0f, 1.0f);
+                float crater = (0.012f + 0.10f * shellAmt * sh) * (x < FRONT_X + 20 ? 1.3f : 0.8f);
+                if (edge && r < 0.35f) d = 5;                         // pines along the map edge
+                else if (inWood) {                                    // a wood: a tree on most tiles
+                    float q = U(0, 1);
+                    d = q < 0.42f ? 4 : (q < 0.72f ? 5 : (q < 0.88f ? 2 : (sh > 0.5f ? DC_STUMP : 0)));
+                    woodTiles++;
+                } else if (wn > woodT - 0.05f && x > FRONT_X + 6 && r < 0.3f) d = 2; // brush round its edge
+                else if (r < crater) d = 1;                          // shell crater
+                else if (r < crater + 0.03f) d = 2;                  // bush
+                else if (r < crater + 0.042f) d = 4;                 // lone tree
+                else if (r < crater + 0.054f) d = DC_ROCK;
+                else if (r < crater + 0.054f + 0.03f * sh && x < FRONT_X + 26) d = DC_STUMP; // shell-shattered trees
+            } else if (x > 3) {
+                if (edge && r < 0.18f) d = 5;
+                else if (r < 0.010f) d = 2;
+                else if (r < 0.016f) d = 4;
+            }
+            D(x, y) = d;
+        }
+
+    // ---- hedgerows along field boundaries, mostly across the line of advance
+    int nHedge = 1 + (int)std::lround(hedgeAmt * 4);
+    for (int k = 0; k < nHedge; k++) {
+        float amp = U(0.4f, 2.4f), fr = U(0.08f, 0.22f), ph = U(0, 2 * PI_F), gapP = U(0.08f, 0.3f);
+        if (U(0, 1) < 0.72f) { // north-south
+            int hx = I(FRONT_X + 14, MAP_W - 5), y0 = I(1, MAP_H / 3), y1 = I(MAP_H * 2 / 3, MAP_H - 2);
+            int every = I(4, 7);
+            for (int y = y0; y <= y1; y++) {
+                int x = hx + (int)std::lround(amp * std::sin(y * fr + ph));
+                if (x < FRONT_X + 1 || x >= MAP_W) continue;
+                if (U(0, 1) > gapP && (y / every + k) % 4 != 0) D(x, y) = DC_HEDGE;
+            }
+        } else { // a stretch east-west
+            int hy = I(3, MAP_H - 4), x0 = I(FRONT_X + 8, MAP_W - 14), len = I(8, 24);
+            for (int x = x0; x < std::min(MAP_W, x0 + len); x++) {
+                int y = hy + (int)std::lround(amp * 0.5f * std::sin(x * fr + ph));
+                if (y < 1 || y >= MAP_H - 1) continue;
+                if (U(0, 1) > gapP && (x / 6 + k) % 4 != 0) D(x, y) = DC_HEDGE;
             }
         }
-    for (int k = 0; k < 4; k++) { // hedgerows running north-south with gaps
-        int hx = FRONT_X + 18 + k * 11 + (int)(hashf(k, 7) * 4);
-        for (int y = 2; y < MAP_H - 2; y++) {
-            int x = hx + (int)(2 * std::sin(y * 0.15f + k));
-            if (x >= MAP_W) continue;
-            if (hashf(x, y + 50) < 0.82f && (y / 5 + k) % 4 != 0) D(x, y) = DC_HEDGE;
-        }
     }
-    // the road clears everything in its way
-    for (int x = FRONT_X - 1; x < MAP_W; x++)
-        for (int y = 0; y < MAP_H; y++)
-            if (std::fabs(y + 0.5f - roadY(x + 0.5f)) < 1.3f) D(x, y) = DC_ROAD;
-    // two shelled villages along the road
-    const float vx[2] = {FRONT_X + 22.0f, FRONT_X + 46.0f};
-    for (int v = 0; v < 2; v++)
-        for (int k = 0; k < 6; k++) {
-            float w = 2.0f + hashf(v * 10 + k, 1) * 1.2f, h = 1.6f + hashf(v * 10 + k, 2) * 0.8f;
-            float hx = vx[v] + (k / 2 - 1) * 3.6f + hashf(v * 10 + k, 3) * 0.8f;
+
+    // ---- ruins: a house is a walled rectangle; its ground is cleared round it
+    auto overlapsRuin = [&](float x, float y, float w, float h) {
+        for (auto& r : ruins)
+            if (x < r.x + r.w + 0.8f && x + w > r.x - 0.8f && y < r.y + r.h + 0.8f && y + h > r.y - 0.8f) return true;
+        return false;
+    };
+    auto addRuin = [&](float hx, float hy, float w, float h) {
+        if (hx < FRONT_X + 4 || hx + w > MAP_W - 1 || hy < 1 || hy + h > MAP_H - 1) return false;
+        if (overlapsRuin(hx, hy, w, h)) return false;
+        for (int y = (int)hy; y <= (int)(hy + h); y++)
+            for (int x = (int)hx; x <= (int)(hx + w); x++)
+                if (inMap(x, y) && D(x, y) == DC_ROAD) return false;
+        ruins.push_back({hx, hy, w, h, I(0, 99999)});
+        for (int y = (int)hy - 1; y <= (int)(hy + h) + 1; y++)
+            for (int x = (int)hx - 1; x <= (int)(hx + w) + 1; x++)
+                if (inMap(x, y) && D(x, y) != DC_ROAD) D(x, y) = (x >= hx && x < hx + w && y >= hy && y < hy + h) ? DC_RUIN : 0;
+        return true;
+    };
+    // a farmstead: house and barn side by side
+    auto addFarm = [&](float cx, float cy) {
+        bool ok = addRuin(cx - 2.2f, cy - 0.9f, 2.0f + U(0, 0.6f), 1.5f + U(0, 0.5f));
+        if (addRuin(cx + 0.6f, cy - 1.4f + U(-0.4f, 0.4f), 1.6f + U(0, 0.5f), 2.4f + U(0, 0.6f))) ok = true;
+        return ok;
+    };
+
+    // ---- the road clears everything in its way
+    auto markRoad = [&]() {
+        for (int x = FRONT_X - 1; x < MAP_W; x++)
+            for (int y = 0; y < MAP_H; y++)
+                if (std::fabs(y + 0.5f - roadY(x + 0.5f)) < 1.3f) D(x, y) = DC_ROAD;
+    };
+    markRoad();
+
+    // ---- farm lanes off the road, north or south, often ending at a farm
+    int nLane = I(0, 2), farms = 0;
+    for (int l = 0; l < nLane; l++) {
+        float x = U(FRONT_X + 12, MAP_W - 10), y = roadY(x), dir = U(0, 1) < 0.5f ? -1.0f : 1.0f;
+        float len = U(8, 26), drift = U(-0.5f, 0.5f);
+        std::vector<std::pair<float, float>> pts;
+        pts.push_back({x, y});
+        y += dir * 1.2f;
+        for (float t = 0; t < len; t += 1.0f) {
+            drift = std::clamp(drift + U(-0.25f, 0.25f), -0.7f, 0.7f);
+            x += drift;
+            y += dir;
+            if (y < 1 || y > MAP_H - 1 || x < FRONT_X + 6 || x > MAP_W - 2) break;
+            pts.push_back({x, y});
+        }
+        if (pts.size() < 4) continue;
+        for (size_t i = 0; i + 1 < pts.size(); i++) // clear the lane's tiles
+            for (int k = 0; k <= 4; k++) {
+                float px = pts[i].first + (pts[i + 1].first - pts[i].first) * k / 4, py = pts[i].second + (pts[i + 1].second - pts[i].second) * k / 4;
+                for (int oy = -1; oy <= 1; oy++)
+                    for (int ox = -1; ox <= 1; ox++) {
+                        int tx = (int)std::floor(px + ox * 0.45f), ty = (int)std::floor(py + oy * 0.45f);
+                        if (inMap(tx, ty) && D(tx, ty) != DC_RUIN) D(tx, ty) = DC_ROAD;
+                    }
+            }
+        lanes.push_back(pts);
+        auto e = pts.back();
+        if (e.second > 4 && e.second < MAP_H - 4 && addFarm(e.first + 0.3f, e.second + dir * 2.6f)) farms++;
+    }
+
+    // ---- villages strung along the road
+    int nVil = I(1, 3), villages = 0;
+    std::vector<float> vxs;
+    for (int tries = 0; tries < 40 && (int)vxs.size() < nVil; tries++) {
+        float vx = U(FRONT_X + 15, MAP_W - 9);
+        bool far = true;
+        for (float o : vxs) if (std::fabs(o - vx) < 16) far = false;
+        if (far) vxs.push_back(vx);
+    }
+    for (float vx : vxs) {
+        int n = I(3, 8), built = 0;
+        float gap = U(3.2f, 4.2f);
+        for (int k = 0; k < n; k++) {
+            float w = U(1.8f, 3.2f), h = U(1.4f, 2.4f);
+            float hx = vx + (k / 2 - (n - 1) / 4.0f) * gap + U(-0.5f, 0.5f);
             float side = k % 2 ? 1.0f : -1.0f;
-            float hy = roadY(hx + w * 0.5f) + side * (2.0f + hashf(v * 10 + k, 4) * 0.8f) - (side < 0 ? h : 0);
-            if (hx < FRONT_X + 4 || hx + w > MAP_W - 1 || hy < 1 || hy + h > MAP_H - 1) continue;
-            ruins.push_back({hx, hy, w, h, v * 10 + k});
-            for (int y = (int)hy - 1; y <= (int)(hy + h) + 1; y++)
-                for (int x = (int)hx - 1; x <= (int)(hx + w) + 1; x++)
-                    if (inMap(x, y) && D(x, y) != DC_ROAD) D(x, y) = (x >= hx && x < hx + w && y >= hy && y < hy + h) ? DC_RUIN : 0;
+            float off = U(1.9f, 2.8f) + (U(0, 1) < 0.25f ? 3.2f : 0.0f); // some stand back from the road
+            float hy = roadY(hx + w * 0.5f) + side * off - (side < 0 ? h : 0);
+            if (addRuin(hx, hy, w, h)) built++;
         }
-    // a belt of barbed wire across no-man's land, cut in places, open at the road
-    for (float y = 1.5f; y < MAP_H - 1; y += 0.9f) {
-        float x = FRONT_X + 11 + 1.2f * std::sin(y * 0.33f);
-        bool gap = std::fabs(y - roadY(x)) < 2.0f || hashf((int)(y * 3), 9) < 0.12f;
-        wire.push_back({x, y, gap});
+        if (built > 0) villages++;
     }
-    // anti-tank hedgehogs in front of the wire
-    for (int i = 0; i < 26; i++) {
-        float y = 2 + hashf(i, 11) * (MAP_H - 4), x = FRONT_X + 13.5f + hashf(i, 12) * 3;
-        if (std::fabs(y - roadY(x)) < 1.6f) continue;
-        hedgehogs.push_back({x, y, hashf(i, 13) * 3});
+    // ---- lone farmsteads out in the fields
+    for (int f = I(0, 2); f > 0; f--)
+        for (int tries = 0; tries < 20; tries++) {
+            float cx = U(FRONT_X + 12, MAP_W - 6), cy = U(5, MAP_H - 5);
+            if (std::fabs(cy - roadY(cx)) < 6) continue;
+            if (addFarm(cx, cy)) { farms++; break; }
+        }
+
+    // ---- barbed wire across no-man's land (sometimes a second belt), open at the road and cut in places
+    int belts = U(0, 1) < 0.35f ? 2 : 1;
+    float wireX = U(FRONT_X + 8, FRONT_X + 14), wire2X = 0;
+    for (int b = 0; b < belts; b++) {
+        float bx = b == 0 ? wireX : wireX + U(6, 14);
+        if (b == 1) wire2X = bx;
+        float amp = U(0.4f, 2.0f), fr = U(0.15f, 0.45f), ph = U(0, 2 * PI_F), gapP = U(0.06f, 0.2f);
+        float y0 = b == 0 ? 1.5f : U(1.5f, MAP_H * 0.4f), y1 = b == 0 ? MAP_H - 1.0f : U(MAP_H * 0.6f, MAP_H - 1.0f);
+        bool first = true;
+        for (float y = y0; y < y1; y += 0.9f) {
+            float x = bx + amp * std::sin(y * fr + ph);
+            int tx = (int)x, ty = (int)y;
+            bool blocked = inMap(tx, ty) && (D(tx, ty) == DC_RUIN || D(tx, ty) == DC_ROAD);
+            bool gap = first || std::fabs(y - roadY(x)) < 2.0f || blocked || U(0, 1) < gapP; // first: no strand to the last belt
+            wire.push_back({x, y, gap});
+            first = false;
+        }
     }
+    // ---- anti-tank hedgehogs: a line in front of the wire, or strewn along the road
+    int nHog = I(8, 30);
+    bool alongRoad = U(0, 1) < 0.3f;
+    for (int i = 0; i < nHog; i++) {
+        float x, y;
+        if (alongRoad) { x = U(FRONT_X + 8, FRONT_X + 30); y = roadY(x) + (U(0, 1) < 0.5f ? -1 : 1) * U(1.6f, 3.5f); }
+        else { x = wireX + U(1.5f, 4.5f); y = U(2, MAP_H - 2); }
+        int tx = (int)x, ty = (int)y;
+        if (!inMap(tx, ty) || std::fabs(y - roadY(x)) < 1.6f || D(tx, ty) == DC_RUIN) continue;
+        hedgehogs.push_back({x, y, U(0, 3)});
+    }
+
+    // ---- what the scouts report
+    float wf = woodTiles / (float)((MAP_W - FRONT_X) * MAP_H);
+    char buf[256];
+    snprintf(buf, sizeof buf, "Scouts: %s, %s; the road runs through %d village%s%s; %s%s.",
+             wf < 0.04f ? "open fields" : (wf < 0.12f ? "copses and fields" : "thick woods"),
+             shellAmt < 0.45f ? "lightly shelled" : (shellAmt < 0.75f ? "cratered" : "heavily shelled"),
+             villages, villages == 1 ? "" : "s", farms ? (farms == 1 ? ", a farm off the road" : ", farms off the road") : "",
+             belts == 2 ? "two belts of wire" : "a belt of wire", nHedge >= 4 ? ", many hedgerows" : "");
+    mapReport = buf;
+    (void)wire2X;
+
     // cover objects, where the props are drawn (same jitter as draw.cpp)
     coverStatic.clear();
     auto dh = [](int x, int y) {

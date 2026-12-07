@@ -64,7 +64,8 @@ target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
 # ---- Game ----
 file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 add_executable(iron_arsenal ${GAME_SOURCES})
-target_link_libraries(iron_arsenal PRIVATE imgui glfw OpenGL::GL)
+find_package(Threads REQUIRED) # textures are generated on all cores at start-up
+target_link_libraries(iron_arsenal PRIVATE imgui glfw OpenGL::GL Threads::Threads)
 target_include_directories(iron_arsenal PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen)
 
 if(MSVC)

@@ -84,6 +84,8 @@ static void sim(App& a, GLFWwindow* win, Batch& batch, float seconds) {
     (void)win; (void)batch;
 }
 
+static const unsigned TEST_SEED = 20261207; // the tests all use this battlefield
+
 static void shot(App& a, GLFWwindow* win, Batch& batch, const std::string& dir, const char* name) {
     for (int i = 0; i < 3; i++) frame(a, win, batch, 0.0f, false);
     g_capturePath = dir + "/" + name;
@@ -147,7 +149,7 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     shot(a, win, batch, dir, "01_menu.png");
 
     // 2. build a carbine factory exactly as a player would
-    a.startGame(F_GERMANY);
+    a.startGame(F_GERMANY, TEST_SEED);
     a.showHelp = false;
     Game& g = a.g;
     LOGF("== building factory\n");
@@ -304,10 +306,35 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
                       {3.6f, 0.55f, 0.45f, 60, 26, "05d_cam_from_east.png"},
                       {1.9f, 1.40f, 0.5f, 70, 26, "05e_cam_top.png"},
                       {0.785f, 0.72f, 0.28f, 56, 26, "05f_cam_far.png"},
-                      {0.6f, 0.62f, 1.3f, FRONT_X + 24.0f, Game::roadY(FRONT_X + 24.0f), "05g_village.png"},
+                      {0.6f, 0.62f, 1.3f, g.ruins.empty() ? FRONT_X + 24.0f : g.ruins[0].x, g.ruins.empty() ? g.roadY(FRONT_X + 24.0f) : g.ruins[0].y, "05g_village.png"},
                       {0.4f, 0.55f, 1.8f, FRONT_X + 12.0f, 18, "05h_wire.png"},
                       {2.2f, 0.5f, 0.9f, -14, 10, "05i_farm.png"}};
         for (auto& v : views) {
+            a.cam.yaw = v.yaw; a.cam.pitch = v.pitch; a.cam.zoom = v.zoom;
+            a.cam.centerOn(v.x, v.y);
+            shot(a, win, batch, dir, v.name);
+        }
+        // close to the ground: the 1024 px textures and the single blades of grass
+        auto clearSpot = [&](int x0, int x1, int y) {
+            for (int x = x0; x < x1; x++)
+                for (int dy = 0; dy < 20; dy++)
+                    for (int sg = -1; sg <= 1; sg += 2) {
+                        int yy = y + sg * dy, ok = 1;
+                        for (int ox = -2; ox <= 2 && ok; ox++)
+                            for (int oy = -2; oy <= 2 && ok; oy++) {
+                                int tx = x + ox, ty = yy + oy;
+                                if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H || g.decor[ty * MAP_W + tx] != 0) ok = 0;
+                            }
+                        if (ok) return std::make_pair(x + 0.5f, yy + 0.5f);
+                    }
+            return std::make_pair(x0 + 0.5f, y + 0.5f);
+        };
+        auto gs = clearSpot(FRONT_X + 16, MAP_W - 6, 12);
+        CV close[] = {{0.785f, 0.42f, 4.5f, gs.first, gs.second, "05m_grass_close.png"},
+                      {0.785f, 0.72f, 2.6f, gs.first, gs.second, "05n_grass_mid.png"},
+                      {0.9f, 0.55f, 4.0f, FRONT_X + 20.0f, g.roadY(FRONT_X + 20.0f) + 0.8f, "05o_road_close.png"},
+                      {0.785f, 0.6f, 4.0f, (float)HQ_X - 6, (float)HQ_Y + 6, "05p_yard_close.png"}};
+        for (auto& v : close) {
             a.cam.yaw = v.yaw; a.cam.pitch = v.pitch; a.cam.zoom = v.zoom;
             a.cam.centerOn(v.x, v.y);
             shot(a, win, batch, dir, v.name);
@@ -414,6 +441,25 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     g.designs[0].gun = 4;
     shot(a, win, batch, dir, "07_design_atgun.png");
     a.showDesign = false;
+
+    // 7. every game has its own battlefield: a few seeds from high above, and what the scouts report
+    LOGF("== random battlefields\n");
+    {
+        unsigned seeds[] = {11, 2024, 777777, 31337};
+        for (int k = 0; k < 4; k++) {
+            a.startGame(F_GERMANY, seeds[k]);
+            int n[16] = {};
+            for (int i = 0; i < MAP_W * MAP_H; i++) if (g.decor[i] < 16) n[g.decor[i]]++;
+            LOGF("  seed %u: %s\n    trees %d pines %d bushes %d craters %d rocks %d hedges %d road %d ruins %d lanes %d\n", seeds[k],
+                 g.mapReport.c_str(), n[4], n[5], n[2], n[1], n[DC_ROCK], n[DC_HEDGE], n[DC_ROAD], (int)g.ruins.size(), (int)g.lanes.size());
+            a.showHelp = false;
+            a.cam.yaw = 1.5707963f; a.cam.pitch = 1.3f; a.cam.zoom = 0.45f; // from the south, nearly straight down
+            a.cam.centerOn(FRONT_X + 30.0f, MAP_H * 0.5f);
+            char nm[32];
+            snprintf(nm, sizeof nm, "08_map_%d.png", k + 1);
+            shot(a, win, batch, dir, nm);
+        }
+    }
     LOGF("== done. gameOver=%d\n", g.gameOver);
     fclose(LOG);
 }
@@ -445,7 +491,7 @@ void runPlaytest(App& a, GLFWwindow* win, Batch& batch, const char* dirC, Factio
     std::string dir = dirC;
     LOG = fopen((dir + (f == F_GERMANY ? "/playtest_de.log" : "/playtest_su.log")).c_str(), "w");
     if (!LOG) return;
-    a.startGame(f);
+    a.startGame(f, TEST_SEED);
     a.showHelp = false;
     Game& g = a.g;
     auto setRecipe = [&](int idx, Item out) {
@@ -725,7 +771,7 @@ void runDuel(App& a, const char* dirC, Faction pf) {
         std::memset(g_armourHits, 0, sizeof g_armourHits);
         float tsum = 0, survP = 0, survE = 0;
         for (int t = 0; t < trials; t++) {
-            a.startGame(pf);
+            a.startGame(pf, TEST_SEED);
             Game& g = a.g;
             g.rng.seed(1000 + t * 77);
             g.units.clear();
@@ -977,7 +1023,7 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
         }
         fflush(LOG);
     }
-    a.startGame(F_GERMANY);
+    a.startGame(F_GERMANY, TEST_SEED);
     a.showHelp = false;
     a.showIntel = false;
     a.speed = 0;

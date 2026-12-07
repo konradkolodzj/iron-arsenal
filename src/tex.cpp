@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
+#include <random>
+#include <thread>
 #include <vector>
 
 #include "render.h"
@@ -47,27 +50,57 @@ float clamp01(float x) { return std::clamp(x, 0.0f, 1.0f); }
 RGBA mix(RGBA a, RGBA b, float t) { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t}; }
 RGBA mul(RGBA a, float k) { return {a.r * k, a.g * k, a.b * k, a.a}; }
 
-void upload(int id, int n, const std::function<RGBA(float, float, int, int)>& fn) {
-    std::vector<float> img((size_t)n * n * 4);
-    for (int y = 0; y < n; y++)
-        for (int x = 0; x < n; x++) {
-            RGBA c = fn((x + 0.5f) / n, (y + 0.5f) / n, x, y);
-            float* p = &img[((size_t)y * n + x) * 4];
-            p[0] = clamp01(c.r); p[1] = clamp01(c.g); p[2] = clamp01(c.b); p[3] = clamp01(c.a);
+using Img = std::vector<float>; // n*n RGBA
+
+// fill an image from a per-pixel function on every core (the functions are pure)
+void fillImg(Img& img, int n, const std::function<RGBA(float, float, int, int)>& fn) {
+    img.assign((size_t)n * n * 4, 0.0f);
+    unsigned nt = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+    if (n < 256) nt = 1;
+    auto rows = [&](unsigned t) {
+        for (int y = (int)t; y < n; y += (int)nt)
+            for (int x = 0; x < n; x++) {
+                RGBA c = fn((x + 0.5f) / n, (y + 0.5f) / n, x, y);
+                float* p = &img[((size_t)y * n + x) * 4];
+                p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = c.a;
+            }
+    };
+    std::vector<std::thread> th;
+    for (unsigned t = 1; t < nt; t++) th.emplace_back(rows, t);
+    rows(0);
+    for (auto& t : th) t.join();
+}
+
+// anisotropic filtering keeps the ground sharp when it is seen at a low angle (where the GPU has it)
+float anisotropy() {
+    static float a = -1;
+    if (a < 0) {
+        a = 0;
+        const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+        if (ext && std::strstr(ext, "GL_EXT_texture_filter_anisotropic")) {
+            float mx = 0;
+            glGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT */, &mx);
+            a = std::min(8.0f, mx);
         }
+    }
+    return a;
+}
+
+void uploadImg(int id, int n, const Img& img) {
     glGenTextures(1, &g_tex[id]);
     glBindTexture(GL_TEXTURE_2D, g_tex[id]);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    if (anisotropy() > 1) glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, anisotropy());
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     int level = 0;
     std::vector<float> cur = img;
     int sz = n;
     while (true) {
         std::vector<uint8_t> px((size_t)sz * sz * 4);
-        for (size_t i = 0; i < px.size(); i++) px[i] = (uint8_t)std::lround(cur[i] * 255.0f);
+        for (size_t i = 0; i < px.size(); i++) px[i] = (uint8_t)std::lround(clamp01(cur[i]) * 255.0f);
         glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, sz, sz, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
         if (sz == 1) break;
         int ns = sz / 2;
@@ -81,6 +114,58 @@ void upload(int id, int n, const std::function<RGBA(float, float, int, int)>& fn
         cur.swap(nx);
         sz = ns;
         level++;
+    }
+}
+
+void upload(int id, int n, const std::function<RGBA(float, float, int, int)>& fn) {
+    Img img;
+    fillImg(img, n, fn);
+    uploadImg(id, n, img);
+}
+
+// ---- painting into an image (tileable: everything wraps round the edges)
+void blendPx(Img& img, int n, int x, int y, RGBA c, float a) {
+    x = wrap(x, n); y = wrap(y, n);
+    float* p = &img[((size_t)y * n + x) * 4];
+    p[0] += (c.r - p[0]) * a; p[1] += (c.g - p[1]) * a; p[2] += (c.b - p[2]) * a;
+}
+// a soft round dab of radius r (pixels)
+void dab(Img& img, int n, float cx, float cy, float rx, float ry, RGBA c, float a) {
+    int x0 = (int)std::floor(cx - rx - 1), x1 = (int)std::ceil(cx + rx + 1), y0 = (int)std::floor(cy - ry - 1), y1 = (int)std::ceil(cy + ry + 1);
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+            float dx = (x + 0.5f - cx) / std::max(0.3f, rx), dy = (y + 0.5f - cy) / std::max(0.3f, ry);
+            float d = std::sqrt(dx * dx + dy * dy);
+            float cov = clamp01((1 - d) * std::max(rx, ry) + 0.5f);
+            if (cov > 0) blendPx(img, n, x, y, c, a * cov);
+        }
+}
+// a tapering stroke (a grass blade seen from above): width w0 at the root, w1 at the tip, colour c0 -> c1
+void stroke(Img& img, int n, float x0, float y0, float x1, float y1, float w0, float w1, RGBA c0, RGBA c1, float a) {
+    float dx = x1 - x0, dy = y1 - y0, l2 = std::max(1e-4f, dx * dx + dy * dy);
+    float m = std::max(w0, w1) * 0.5f + 1;
+    int bx0 = (int)std::floor(std::min(x0, x1) - m), bx1 = (int)std::ceil(std::max(x0, x1) + m);
+    int by0 = (int)std::floor(std::min(y0, y1) - m), by1 = (int)std::ceil(std::max(y0, y1) + m);
+    for (int y = by0; y <= by1; y++)
+        for (int x = bx0; x <= bx1; x++) {
+            float px = x + 0.5f - x0, py = y + 0.5f - y0;
+            float t = std::clamp((px * dx + py * dy) / l2, 0.0f, 1.0f);
+            float qx = px - dx * t, qy = py - dy * t;
+            float d = std::sqrt(qx * qx + qy * qy);
+            float w = (w0 + (w1 - w0) * t) * 0.5f;
+            float cov = clamp01(w - d + 0.5f);
+            if (cov > 0) blendPx(img, n, x, y, mix(c0, c1, t), a * cov);
+        }
+}
+// scale the colours so the average matches what the old texture had (the lighting was tuned on it)
+void matchMean(Img& img, RGBA target) {
+    double s[3] = {0, 0, 0};
+    size_t np = img.size() / 4;
+    for (size_t i = 0; i < np; i++) for (int k = 0; k < 3; k++) s[k] += img[i * 4 + k];
+    float t[3] = {target.r, target.g, target.b};
+    for (int k = 0; k < 3; k++) {
+        float f = s[k] > 0 ? (float)(t[k] / (s[k] / np)) : 1.0f;
+        for (size_t i = 0; i < np; i++) img[i * 4 + k] *= f;
     }
 }
 
@@ -103,37 +188,145 @@ void initTextures() {
     upload(TX_WHITE, 4, [](float, float, int, int) { return RGBA{1, 1, 1, 1}; });
 
     // ---------------------------------------------------------------- ground
-    upload(TX_GRASS, 256, [](float u, float v, int, int) {
-        float big = fbm(u, v, 4, 1), mid = fbm(u, v, 16, 2), fine = vnoise(u, v, 128, 3);
-        RGBA a{0.30f, 0.40f, 0.17f, 1}, dry{0.47f, 0.46f, 0.25f, 1}, dark{0.20f, 0.29f, 0.12f, 1};
-        RGBA c = mix(a, dry, clamp01((big - 0.5f) * 2.2f + 0.3f) * 0.6f);
-        c = mix(c, dark, clamp01((mid - 0.55f) * 3));
-        c = mul(c, 0.82f + 0.36f * fine);
-        // blades
-        float bl = vnoise(u * 3, v, 96, 9);
-        if (bl > 0.78f) c = mul(c, 1.18f);
-        if (hash3((int)(u * 256), (int)(v * 256), 5) > 0.992f) c = RGBA{0.85f, 0.80f, 0.45f, 1}; // flowers
-        return c;
-    });
-    upload(TX_YARD, 256, [](float u, float v, int px, int py) {
-        float big = fbm(u, v, 4, 11), mid = fbm(u, v, 24, 12), fine = vnoise(u, v, 128, 13);
-        RGBA c{0.46f, 0.42f, 0.35f, 1};
-        c = mix(c, RGBA{0.36f, 0.32f, 0.26f, 1}, clamp01((big - 0.45f) * 2));
-        c = mul(c, 0.86f + 0.22f * mid + 0.14f * fine);
-        if (hash3(px / 2, py / 2, 14) > 0.93f) c = mul(c, 1.25f);                                     // pebbles
-        float tuft = fbm(u, v, 8, 15);
-        if (tuft > 0.64f && vnoise(u, v, 96, 16) > 0.45f) c = mix(c, RGBA{0.33f, 0.40f, 0.19f, 1}, 0.7f); // sparse grass
-        return c;
-    });
-    upload(TX_MUD, 256, [](float u, float v, int, int) {
-        float big = fbm(u, v, 4, 21), fine = fbm(u, v, 32, 22);
-        RGBA c{0.31f, 0.25f, 0.18f, 1};
-        c = mul(c, 0.8f + 0.4f * fine);
-        if (big > 0.6f) c = mix(c, RGBA{0.22f, 0.19f, 0.16f, 1}, clamp01((big - 0.6f) * 6)); // puddles
-        float rut = std::fabs(std::sin((u + fbm(u, v, 4, 23) * 0.15f) * 2 * PI_F * 4));
-        if (rut < 0.12f) c = mul(c, 0.82f);
-        return c;
-    });
+    // 1024 px over 4 tiles: about 2 cm a pixel, single blades of grass and pebbles show close up
+    const int GN = 1024;
+    {   // grass: a dark turf underneath, then tens of thousands of blade strokes, clover and a few flowers
+        Img img;
+        fillImg(img, GN, [](float u, float v, int, int) {
+            float big = fbm(u, v, 4, 1, 5), mid = fbm(u, v, 16, 2, 4), fine = vnoise(u, v, 256, 3);
+            RGBA lush{0.16f, 0.23f, 0.08f, 1}, dry{0.29f, 0.28f, 0.14f, 1};
+            RGBA c = mix(lush, dry, clamp01((big - 0.5f) * 2.2f + 0.3f) * 0.7f);
+            c = mul(c, 0.8f + 0.35f * mid + 0.15f * fine);
+            float bare = fbm(u, v, 12, 4, 4);
+            if (bare > 0.70f) { // bare soil showing through, here and there
+                RGBA soil{0.27f, 0.25f, 0.16f, 1};
+                c = mix(c, mul(soil, 0.85f + 0.3f * vnoise(u, v, 512, 5)), clamp01((bare - 0.70f) * 5) * 0.8f);
+            }
+            return c;
+        });
+        std::mt19937 r(101);
+        std::uniform_real_distribution<float> U(0, 1);
+        int strokes = 110000;
+        for (int i = 0; i < strokes; i++) {
+            float x = U(r) * GN, y = U(r) * GN, u = x / GN, v = y / GN;
+            float bare = fbm(u, v, 12, 4, 4);
+            if (bare > 0.70f && U(r) < (bare - 0.70f) * 5) continue;
+            float big = fbm(u, v, 4, 1, 3);
+            float dryK = clamp01((big - 0.5f) * 2.2f + 0.3f) * 0.75f;
+            // clumps lean the same way; a breeze combs the whole field a little
+            float ang = 0.6f + (vnoise(u, v, 24, 7) - 0.5f) * 5.0f + (U(r) - 0.5f) * 1.6f;
+            float len = 4 + 11 * U(r) * U(r) + 3 * U(r);
+            float w = 1.3f + 1.1f * U(r);
+            RGBA g1{0.30f, 0.44f, 0.15f, 1}, g2{0.40f, 0.55f, 0.20f, 1}, d1{0.50f, 0.48f, 0.26f, 1}, dk{0.18f, 0.28f, 0.10f, 1};
+            RGBA tip = mix(mix(g1, g2, U(r)), d1, dryK * (0.5f + 0.5f * U(r)));
+            if (U(r) < 0.18f) tip = mix(tip, dk, 0.7f);
+            tip = mul(tip, 0.82f + 0.36f * U(r));
+            RGBA root = mul(tip, 0.62f);
+            stroke(img, GN, x, y, x + std::cos(ang) * len, y + std::sin(ang) * len, w, 0.35f, root, tip, 0.92f);
+        }
+        for (int i = 0; i < 900; i++) { // clover
+            float cx = U(r) * GN, cy = U(r) * GN;
+            RGBA cl{0.22f, 0.36f, 0.14f, 1};
+            for (int k = 0; k < 3; k++) {
+                float a = k * 2.1f + U(r);
+                dab(img, GN, cx + std::cos(a) * 2.2f, cy + std::sin(a) * 2.2f, 2.0f, 2.0f, mul(cl, 0.9f + 0.3f * U(r)), 0.9f);
+            }
+        }
+        for (int i = 0; i < 320; i++) { // little flowers in clusters
+            float cx = U(r) * GN, cy = U(r) * GN;
+            float q = U(r);
+            RGBA fc = q < 0.45f ? RGBA{0.92f, 0.92f, 0.86f, 1} : (q < 0.8f ? RGBA{0.95f, 0.82f, 0.28f, 1} : RGBA{0.58f, 0.52f, 0.85f, 1});
+            int nf = 1 + (int)(U(r) * 4);
+            for (int k = 0; k < nf; k++) {
+                float fx = cx + (U(r) - 0.5f) * 10, fy = cy + (U(r) - 0.5f) * 10;
+                dab(img, GN, fx, fy, 1.3f, 1.3f, fc, 0.95f);
+                dab(img, GN, fx, fy, 0.5f, 0.5f, RGBA{0.9f, 0.75f, 0.2f, 1}, 0.8f);
+            }
+        }
+        matchMean(img, RGBA{0.32f, 0.40f, 0.18f, 1});
+        uploadImg(TX_GRASS, GN, img);
+    }
+    {   // the factory yard: trodden dirt, gravel and pebbles, dry cracks, a few tufts of grass
+        Img img;
+        fillImg(img, GN, [](float u, float v, int, int) {
+            float big = fbm(u, v, 4, 11, 5), mid = fbm(u, v, 24, 12, 4), fine = vnoise(u, v, 512, 13);
+            RGBA c{0.47f, 0.43f, 0.36f, 1};
+            c = mix(c, RGBA{0.35f, 0.31f, 0.25f, 1}, clamp01((big - 0.45f) * 2));
+            c = mul(c, 0.84f + 0.24f * mid + 0.12f * fine);
+            float damp = fbm(u, v, 8, 14, 3);
+            if (damp > 0.62f) c = mul(c, 1 - 0.18f * clamp01((damp - 0.62f) * 6));
+            return c;
+        });
+        std::mt19937 r(202);
+        std::uniform_real_distribution<float> U(0, 1);
+        for (int i = 0; i < 160; i++) { // hairline cracks in the dry dirt
+            float x = U(r) * GN, y = U(r) * GN, a = U(r) * 6.28f;
+            int segs = 3 + (int)(U(r) * 6);
+            for (int k = 0; k < segs; k++) {
+                float l = 6 + 12 * U(r), nx = x + std::cos(a) * l, ny = y + std::sin(a) * l;
+                stroke(img, GN, x, y, nx, ny, 1.1f, 0.6f, RGBA{0.25f, 0.22f, 0.18f, 1}, RGBA{0.28f, 0.25f, 0.2f, 1}, 0.5f);
+                x = nx; y = ny; a += (U(r) - 0.5f) * 1.4f;
+            }
+        }
+        for (int i = 0; i < 5500; i++) { // pebbles: a shadow, the stone, a faint highlight
+            float x = U(r) * GN, y = U(r) * GN, rr = 1.0f + 2.8f * U(r) * U(r);
+            float g = 0.36f + 0.2f * U(r);
+            RGBA st{g, g * 0.95f, g * (0.84f + 0.1f * U(r)), 1};
+            dab(img, GN, x + rr * 0.35f, y + rr * 0.35f, rr * 1.1f, rr, RGBA{0.22f, 0.20f, 0.16f, 1}, 0.45f);
+            dab(img, GN, x, y, rr, rr * (0.7f + 0.3f * U(r)), st, 0.9f);
+            dab(img, GN, x - rr * 0.3f, y - rr * 0.3f, rr * 0.4f, rr * 0.35f, mul(st, 1.12f), 0.45f);
+        }
+        for (int i = 0; i < 1400; i++) { // tufts of grass, more where the ground is left alone
+            float cx = U(r) * GN, cy = U(r) * GN, u = cx / GN, v = cy / GN;
+            if (fbm(u, v, 8, 15, 3) < 0.5f + 0.15f * U(r)) continue;
+            int nb = 6 + (int)(U(r) * 16);
+            RGBA g = U(r) < 0.3f ? RGBA{0.50f, 0.48f, 0.27f, 1} : RGBA{0.33f, 0.42f, 0.18f, 1};
+            for (int k = 0; k < nb; k++) {
+                float a = U(r) * 6.28f, l = 3 + 8 * U(r);
+                RGBA tip = mul(g, 0.85f + 0.35f * U(r));
+                stroke(img, GN, cx, cy, cx + std::cos(a) * l, cy + std::sin(a) * l, 1.6f, 0.4f, mul(tip, 0.6f), tip, 0.9f);
+            }
+        }
+        matchMean(img, RGBA{0.44f, 0.40f, 0.33f, 1});
+        uploadImg(TX_YARD, GN, img);
+    }
+    {   // road mud: wet churned soil, puddles, clods, stones and boot prints
+        Img img;
+        fillImg(img, GN, [](float u, float v, int, int) {
+            float big = fbm(u, v, 4, 21, 5), fine = fbm(u, v, 32, 22, 4), grain = vnoise(u, v, 512, 24);
+            RGBA c{0.31f, 0.25f, 0.18f, 1};
+            c = mul(c, 0.78f + 0.36f * fine + 0.1f * grain);
+            float wet = clamp01((big - 0.56f) * 7);
+            c = mix(c, RGBA{0.21f, 0.18f, 0.15f, 1}, wet * 0.85f);                       // puddles
+            if (big > 0.6f && big < 0.63f) c = mix(c, RGBA{0.42f, 0.40f, 0.38f, 1}, 0.35f); // sky glinting at the edge
+            float rut = std::fabs(std::sin((u + fbm(u, v, 4, 23, 3) * 0.15f) * 2 * PI_F * 4));
+            if (rut < 0.1f) c = mul(c, 0.84f + 0.6f * rut);
+            return c;
+        });
+        std::mt19937 r(303);
+        std::uniform_real_distribution<float> U(0, 1);
+        for (int i = 0; i < 7000; i++) { // clods: lit on top, shadowed below
+            float x = U(r) * GN, y = U(r) * GN, rr = 1.2f + 3.0f * U(r) * U(r);
+            RGBA cl = mul(RGBA{0.34f, 0.27f, 0.19f, 1}, 0.85f + 0.3f * U(r));
+            dab(img, GN, x + rr * 0.4f, y + rr * 0.4f, rr, rr * 0.8f, RGBA{0.16f, 0.13f, 0.1f, 1}, 0.5f);
+            dab(img, GN, x, y, rr, rr * 0.8f, cl, 0.9f);
+            dab(img, GN, x - rr * 0.3f, y - rr * 0.3f, rr * 0.45f, rr * 0.35f, mul(cl, 1.3f), 0.5f);
+        }
+        for (int i = 0; i < 2500; i++) { // stones pressed into the mud
+            float x = U(r) * GN, y = U(r) * GN, rr = 0.8f + 1.6f * U(r);
+            float g = 0.38f + 0.25f * U(r);
+            dab(img, GN, x, y, rr, rr * 0.8f, RGBA{g, g * 0.95f, g * 0.88f, 1}, 0.85f);
+        }
+        for (int i = 0; i < 260; i++) { // boot prints, in pairs
+            float x = U(r) * GN, y = U(r) * GN, a = U(r) * 6.28f, ca = std::cos(a), sa = std::sin(a);
+            for (int k = 0; k < 2; k++) {
+                float px = x + ca * k * 14 - sa * (k ? 5.0f : -5.0f), py = y + sa * k * 14 + ca * (k ? 5.0f : -5.0f);
+                stroke(img, GN, px - ca * 5, py - sa * 5, px + ca * 5, py + sa * 5, 5.5f, 4.0f, RGBA{0.19f, 0.15f, 0.11f, 1}, RGBA{0.21f, 0.17f, 0.12f, 1}, 0.55f);
+            }
+        }
+        matchMean(img, RGBA{0.30f, 0.245f, 0.18f, 1});
+        uploadImg(TX_MUD, GN, img);
+    }
     upload(TX_CONCRETE, 256, [](float u, float v, int px, int py) {
         float n = fbm(u, v, 8, 31), fine = vnoise(u, v, 128, 32);
         RGBA c{0.60f, 0.60f, 0.57f, 1};

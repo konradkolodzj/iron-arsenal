@@ -63,7 +63,7 @@ struct App {
     bool restartConfirm = false;
 
     App() { cam.persp = true; }
-    void startGame(Faction f);
+    void startGame(Faction f, unsigned seed = 0); // seed 0: a new random battlefield
 };
 
 void drawWorld(App& a, Batch& b);
