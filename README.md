@@ -29,7 +29,8 @@ are generated at startup, so the game has no asset files.
 - Around the map lies open countryside out to the horizon: a patchwork of meadows, wheat with haystacks,
   ploughed fields and woods, with farms, hedges and a sky that fades into haze.
 - Vehicles are modelled from their real layouts: sloped or boxy hulls, tracks that scroll as they
-  drive, road wheels by suspension type (leaf bogies, Christie, torsion bar, interleaved), turrets
+  drive, road wheels by suspension type (leaf bogies, Christie, torsion bar, interleaved) or rubber
+  tyres, machine guns where you mounted them, turrets
   shaped like the real ones (Panzer III/IV, Tiger, T-26, T-34 "hex nut", T-34-85/KV), skirts,
   muzzle brakes and camouflage.
 - Soldiers have legs, arms, heads, faction helmets and uniforms, and walk, aim, kneel or go prone
@@ -124,8 +125,9 @@ All parts ─► Assembly hall (selected design) ─► vehicle drives to the ra
 - **Trains window**: order wagons of ore, coal, timber, rubber, or imported engines and gun barrels.
   A *standing order* resupplies only the cargo whose platforms are down to a third full. Cargo the
   platforms can't take is sent back and refunded.
-- **Armory**: recruit squads with the weapons in stock, buy trucks (they tow AT guns), sell surplus
-  (at a loss, so it isn't a money machine). New squads each take their own place around the rally point.
+- **Armory**: recruit any squad you designed (each line shows its men, weapons and cost, and whether the
+  weapons are in stock), buy trucks (they tow AT guns), sell surplus (at a loss, so it isn't a money
+  machine). New squads each take their own place around the rally point.
 - **Orders you can see**: a right-click drops a marker at each unit's destination (a ring closing in, and
   chevrons pointing along the heading). Selected units show a dashed path, and selected squads show
   where every man will stand. Selection rings change colour: yellow normal, blue in cover, orange dug in.
@@ -151,8 +153,43 @@ The enemy keeps to its schedule: a wave you haven't finished off is still fighti
 arrives. Armour enters from wave 3 (armoured car), rifles can't hurt it, so have AT rifle teams
 ready, then AT guns. Each repelled wave unlocks tech (bigger guns, half-tracks, medium/heavy hulls,
 torsion bars, cast turrets, wide tracks).
-- **Design Bureau (a small CAD editor).** Every tank, half-track and AT gun is a blueprint you edit in
-  three orthographic views (side, front, top) and a live 3D view (x-ray shows the parts inside).
+- **Design Bureau: build anything, by drag and drop.** Every tank, armoured car, half-track and AT gun
+  is a blueprint drawn in three orthographic views (side, front, top) beside a live 3D view (x-ray shows
+  the parts inside). You don't pick from lists: everything you fit comes from the **palette** on the left
+  and is dragged onto the drawings.
+  - **Start from nothing.** *+ Vehicle* gives a bare 4 m box hull with 10 mm plates and nothing else: no
+    wheels, engine, crew or gun. *+ AT gun* gives a bare gun carriage. *+ Example* adds an early tank that
+    is already built (a **Panzer II** for Germany, a **T-26** for the Soviet Union) to study or take apart.
+    *Duplicate* copies a design. A new game starts with an AT gun and the example tank.
+  - **The palette** has Crew, Weapons (machine gun, guns I–V, no gun), Engine and modules, Wheels and
+    tracks, Turret and roof, and Armour plate. While you drag, a ghost shows where the item lands and a
+    yellow label says what it will do ("mount it for the gunner", "-> front plate"). Clicking an item fits
+    it in the first free spot. Locked items are greyed out (their tooltip says what unlocks them) and
+    fitted ones are green. Right-click a part or wheel on the drawing to take it off. A drop that can't work
+    changes nothing, and the status line says why.
+  - **A machine gun needs a man.** The MG 34 / DT is a part like any other, and it only fires with a
+    crewman within 30 cm of it. Drop it on a crewman and it mounts in front of him (a ball mount), beside
+    him, or on a pintle on the roof. Drop a crewman on an unmanned MG and he takes it over. One man serves
+    one gun. The Stats tab says "1 of 2 machine guns manned", unmanned guns get a red outline, and in
+    battle a gun falls silent when its man is killed. *Mount a machine gun for him* in the Selected tab
+    does the same for a selected crewman. Each MG fitted takes one MG from the armory.
+  - **Wheels, tyres and tracks, in any mix.** There are five wheel types: small bogie pairs, big Christie
+    wheels, plain road wheels, interleaved wheels and **rubber tyres**. Drop them anywhere along the bottom
+    of the hull, and drop one on another to swap it.
+    - Tracks are a palette item too. *No tracks* makes a wheeled vehicle, so a gun on four car wheels is
+      allowed if the wheels can carry it.
+    - Put tyres in front of tracked road wheels and you have a half-track: the track wraps only the road
+      wheels.
+    - On the same engine, wheels are 30% faster than tracks, but they aim worse on the move and sink when
+      overloaded (the ground pressure limit for tyres is 2.5 kg/cm²).
+    - A tyre that is shot off slows the vehicle. Tyres add only 6 mm in front of the lower hull, against
+      14–30 mm for steel road wheels.
+    - Return rollers need tracks. Suspension (leaf springs, Christie, torsion bars) is dragged on as well.
+  - **Armour thickness.** The *Armour plate* group has thickness chips from 5 to 150 mm.
+    - Drop a chip on a plate to set that plate. Drop it inside the hull or turret outline to set every
+      plate of that body (roof and floor plates stop at 60 mm).
+    - Clicking a plate opens the **Selected** tab with sliders for its thickness and slope.
+    - For an AT gun, the chips (0–20 mm) set the shield.
   - **The hull and turret are free-form.** The SIDE view edits their side outline, the FRONT view their
     cross-section (mirrored left and right; a step in it makes sponsons over the tracks, a bevel a
     chamfered edge). The solid is everything inside the outline, as wide as the cross-section at that height.
@@ -165,10 +202,9 @@ torsion bars, cast turrets, wide tracks).
   - **Every plate is separate**: click a coloured edge (or its dot) to select it, then set its thickness
     and its slope (from upright). The colour shows the thickness (thin = red, thick = green) and each plate
     is labelled `mm/angle`. *Same thickness for every …* copies it to the plates doing the same job.
-  - **Running gear**: any road wheels on any springs: small bogie pairs, big Christie wheels, medium
-    wheels or interleaved wheels, 2 to 12 a side, plus 0 to 6 return rollers. Drag a wheel along the hull to
-    place it, right-click to remove it, *+ wheel*/*- wheel* and *Space the wheels evenly* in the Vehicle tab.
-    The diamond sets the track height; the round knob sets the gun height (or tick *Automatic gun height*).
+  - **Running gear**: up to 16 wheels a side, plus 0 to 6 return rollers on tracked vehicles. Drag a wheel
+    along the hull to move it. *Space the wheels evenly* is in the Vehicle tab. The diamond sets the height of
+    the tracks or wheel arches, and the round knob sets the gun height (or tick *Automatic gun height*).
   - **What things cost.** Upright and flat plates are plain rolled plate. A sloped plate needs bevelled
     edges and angled welds: up to 3× the hull-section work per tonne, plus build time and money that grow
     with its size. Every plate past a simple box adds welding too, but a cast turret costs the same
@@ -179,23 +215,33 @@ torsion bars, cast turrets, wide tracks).
     and more of the lower hull hidden behind steel wheels (shells that hit a wheel meet +14 to +30 mm).
     A wheel can be shot off; lose 40% of one side's wheels and the track comes off. But every wheel adds
     weight and parts, so past 6–8 a side the extra weight starts to slow the tank down.
-  - **Seats and modules**: drag driver, gunner, loader, commander, radio operator/bow MG, passenger
-    seats, engine, transmission, fuel tanks, ammo racks and the radio set from the palette into any view,
-    or click one to drop it in the nearest free spot. Drag to move, right-click to remove, Ctrl+Z undoes.
+  - **Seats and modules**: drag driver, gunner, loader, commander, radio operator, passenger
+    seats, engine, transmission, fuel tanks, ammo racks and the radio set from the palette into any view.
+    Drag to move, right-click to remove, Ctrl+Z undoes.
     A part with a red outline doesn't fit: it is outside the armour, overlaps another part or the gun
     breech, or is in the wrong place (the gunner and loader belong in the turret, the driver in the hull).
   - Welded or cast turret, casemate (no turret: the gun goes through the glacis), open-top hulls.
     The turret ring has to be big enough for the gun and the breech has to fit inside.
-  - AT guns: place the crew around the gun and size and slope the shield; crew behind it are protected.
+  - AT guns: place the crew around the gun, and choose the carriage (2 or 4 wheels, split or single trail) and the
+    shield. Crew behind the shield are protected.
   - Half-tracks carry passenger seats: the squad dismounts at the rally point.
   - **Layout matters in battle.** A shell that penetrates travels on through the vehicle (APHE and
     APCBC burst inside) and hits what is on its path: dead crew are replaced by the others (a short
     stun, slower reload without a loader, worse spotting without a commander); an ammo rack can
     detonate; fuel tanks and the engine can catch fire; an engine or transmission hit immobilises.
     With fewer than two crew left the vehicle is knocked out. Open-top crews can be shot by rifles.
-  - Start from a preset (Pz II / T-26, SdKfz 251 / ZiS-22, Pz III / T-34, StuG / SU-85, Tiger / KV, PaK 36 /
-    53-K) or Auto-arrange the parts. The Stats tab shows weight, speed, ground pressure, suspension load,
-    the bill of materials and any reason the design can't be built yet.
+  - *Auto-arrange interior* re-places every seat and module sensibly, and machine guns go back beside a
+    crewman. The Stats tab shows weight, speed, ground pressure, suspension load, the bill of materials
+    and any reason the design can't be built yet.
+- **Squad designer** (the *Infantry squads* page of the Design Bureau, or *Design squads...* in the
+  Armory).
+  - Drag soldiers (rifleman, machine gunner, anti-tank rifleman) onto a formation grid with 25 cm steps,
+    then drag weapons onto the men to swap what they carry. Forward is up, and the first man is the leader.
+  - A squad has up to 10 men. Drag a man to move him, right-click him to take him out.
+  - The men keep those places when the squad moves, and shots come from the men who carry each weapon.
+  - If an MG gunner or AT rifleman falls, a rifleman picks up his weapon.
+  - Cost: 10 + 10 per man, +40 per MG and +30 per AT rifle. Each man takes his weapon from the armory.
+  - A new game comes with three squad designs: a rifle squad, an MG team and an AT rifle team.
 - **Armour model (War Thunder style).** Every hull and turret face has a thickness *and* a slope.
   A shell hitting a face meets a compound angle (plate slope combined with the angle of attack),
   so the armour it must go through is thicker than the plate.
@@ -223,7 +269,8 @@ bigger when the window is bigger (maximised on a 1440p screen it is 160%), down 
 |---|---|
 | `src/defs.*` | items, buildings, recipes, weapons, blueprint data model, enemy roster |
 | `src/blueprint.cpp` | blueprint geometry, part placement rules, design stats, presets |
-| `src/designer.cpp` | the Design Bureau editor (views, handles, drag and drop) |
+| `src/designer.cpp` | the Design Bureau editor (views, handles, the drag-and-drop palette) |
+| `src/squads.cpp` | infantry squad designs and the squad designer page |
 | `src/game.*` | factory simulation, trains, economy, waves |
 | `src/battle.cpp` | units, targeting, ballistics, shell paths through crew and modules |
 | `src/render.*` | batched OpenGL 1.1 renderer (depth buffer, per-texture batches), perspective camera, mesh helpers |
@@ -248,6 +295,13 @@ All of these write a log (and some screenshots) into `<dir>`:
   Design Bureau, plus a check of every preset design (weight, speed, errors) in `gallery.log`, a cost
   comparison of upright and sloped plates and of every wheel type and count, and a scripted editing session
   in the Design Bureau with a made-up mouse (drag, add and remove corners, wheels, zoom).
+  - It also runs a **build-by-hand test** that uses only palette drops on blank designs:
+    - a car on four tyres with a manned MG, and a half-track with tyres in front;
+    - an MG left unmanned, then a radio operator dropped onto it;
+    - an AT gun built from scratch;
+    - drops that must be refused;
+    - the new vehicles spawned in battle;
+    - a designed squad recruited, which checks its weapons, cost and stock.
 - `iron_arsenal --playtest <dir> [su]`: a bot plays a whole game as Germany (or the Soviet Union with `su`)
   with a sensible build order and logs economy, production and every wave. Both factions currently
   survive 14 waves or more: riflemen in trenches hold waves 1–2, AT rifles waves 3–4, and AT guns arrive around

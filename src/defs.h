@@ -120,7 +120,7 @@ struct Tech {
 
 enum DKind { DK_TANK, DK_HALFTRACK, DK_ATGUN };
 enum Chassis { CH_LIGHT, CH_MEDIUM, CH_HEAVY }; // weight class (fielded vehicles)
-enum TrackT { TR_NARROW, TR_STANDARD, TR_WIDE };
+enum TrackT { TR_NARROW, TR_STANDARD, TR_WIDE, TR_NONE }; // TR_NONE: no tracks, the wheels drive (a wheeled vehicle)
 enum Susp { SU_LEAF, SU_CHRISTIE, SU_TORSION };
 // old turret classes, still used to describe enemy vehicles
 enum TurretT { TU_NONE, TU_SMALL, TU_MED_WELDED, TU_MED_CAST, TU_LARGE_CAST, TU_COUNT };
@@ -157,7 +157,8 @@ struct ArmorSet {
 
 // what a vehicle looks like (drives the 3D model)
 enum LookKind { LK_TANK, LK_HALFTRACK, LK_ARMCAR, LK_ATGUN };
-enum WheelStyle { WS_BOGIE, WS_CHRISTIE, WS_TORSION, WS_INTERLEAVED };
+enum WheelStyle { WS_BOGIE, WS_CHRISTIE, WS_TORSION, WS_INTERLEAVED, WS_TYRE }; // WS_TYRE: rubber tyre, never under a track
+constexpr int WHEEL_TYPES = 5;
 enum TurretShape { TS_NONE, TS_ROUND_SMALL, TS_BOX, TS_HEX_CAST, TS_ROUND_CAST, TS_BIG_BOX, TS_OPEN, TS_BP_WELDED, TS_BP_CAST };
 enum Paint { PT_GREY, PT_DUNKELGELB, PT_GREEN };
 struct BodyMesh; // triangles of a designed hull and turret (blueprint.cpp)
@@ -203,7 +204,13 @@ struct Look {
     std::shared_ptr<const BodyMesh> mesh;
     int nwx = 0;                  // road wheels at chosen places (tiles along the hull); 0 = evenly spaced
     float wx[16] = {};
+    int wt[16] = {};              // each wheel's type (WheelStyle)
+    bool tracked = true;          // false: the wheels run on the ground (wheeled vehicle)
+    float trackX0 = 0, trackX1 = 0; // track run (tiles) when it does not span the whole hull (half-tracks built in the bureau)
     int rollers = 3;              // return rollers per side
+    bool coax = true;             // old designs: a coaxial MG beside the gun
+    int nMG = 0;                  // machine guns placed in the bureau: x, y, z (tiles; turret ones in the turret frame), turret
+    float mg[8][4] = {};
 };
 
 // ---------------------------------------------------------------- blueprints (the vehicle designer)
@@ -223,6 +230,7 @@ const char* plateName(int pl, DKind k = DK_TANK);
 enum PartType {
     PA_DRIVER, PA_GUNNER, PA_LOADER, PA_COMMANDER, PA_RADIO, PA_PASSENGER, // seats
     PA_ENGINE, PA_TRANSMISSION, PA_FUEL, PA_AMMO, PA_RADIOSET,              // modules
+    PA_MG,                                                                  // a machine gun: fires only if a crewman can reach it
     PA_COUNT
 };
 struct PartInfo {
@@ -295,6 +303,7 @@ struct Design {
     int roadWheels = 5;   // per side
     int wheelStyle = WS_TORSION; // the wheels themselves, whatever springs them
     std::vector<float> wheelX;   // road wheel centres along the hull (m); empty = evenly spaced
+    std::vector<int> wheelT;     // each wheel's type (WheelStyle), in step with wheelX; empty = all wheelStyle
     int rollers = 3;      // return rollers per side
     int susp = SU_LEAF;
     int engine = 0;
@@ -366,6 +375,10 @@ void setRoleThick(Design& d, int role, float mm);
 float plateWork(float slopeDeg);
 // road wheel radius (m) and evenly spaced centres along the track run
 float wheelRadius(int style, float trackH);
+int wheelTypeAt(const Design& d, int i);       // type of wheel i (per-wheel type, else the design's wheel style)
+bool roadWheelType(int t);                     // runs inside a track (everything but tyres)
+// the track run along the hull (m): from the hull ends, or around the road wheels when tyres share the side
+void trackRun(const Design& d, const HullShape& s, float& xa, float& xb);
 void autoWheelX(int style, int n, float xa, float xb, float trackH, std::vector<float>& out);
 void wheelPositions(const Design& d, const HullShape& s, std::vector<float>& out);
 
@@ -406,6 +419,8 @@ struct DesignStats {
     float rideK = 1;    // ride quality: cross-country speed factor from the suspension
     float moveAcc = 0.55f; // hit chance kept while firing on the move
     int wheels = 0;     // road wheels per side
+    int mgs = 0, mgParts = 0; // machine guns with a crewman at them, and placed in all
+    bool wheeled = false;     // no tracks
     int nPlates = 0, nSloped = 0; // welded plates, and how many of them are sloped
     float slopeWork = 0; // extra work for sloped plates (sum of plateWork)
     float plateMass = 0, turretMass = 0;
@@ -421,6 +436,12 @@ struct DesignStats {
 };
 DesignStats computeStats(const Design& d, const Tech& t, Faction f = F_GERMANY);
 std::vector<Design> defaultDesigns(Faction f);
+// a fresh design to build by hand: a plain box hull (vehicles) or a bare gun carriage, nothing else
+Design blankDesign(DKind k, Faction f);
+// which machine guns have a crewman within reach (one man works one MG; the gunner may also fire a coaxial one)
+void mannedMGs(const Design& d, std::vector<int>& mgIdx, std::vector<bool>& manned);
+// put a machine gun next to part `crew` (coaxial beside the breech for the gunner, else in front of him); false if no room
+bool placeMGNear(Design& d, int crew);
 Design presetDesign(int which, Faction f); // 0 AT gun, 1 light tank, 2 half-track, 3 medium, 4 casemate, 5 heavy
 const char* trackName(int t);
 const char* suspName(int s);
@@ -473,6 +494,18 @@ struct ImpactResult {
 };
 // plate hit at horizontal angle `horiz` (deg between shot and plate normal in the ground plane)
 ImpactResult resolveImpact(const Weapon& w, Plate p, float horizDeg, float distTiles, float rand01, float randPen);
+
+// ---------------------------------------------------------------- infantry squads (designed in the bureau)
+struct SquadMan { float x = 0, y = 0; int weapon = 1; }; // place in the formation (tiles, x forward, y left), WeaponId
+struct SquadDesign {
+    std::string name = "New squad";
+    std::vector<SquadMan> men;
+};
+std::vector<SquadDesign> defaultSquads(Faction f);
+int squadMoney(const SquadDesign& s);                        // recruitment money
+void squadItems(const SquadDesign& s, ItemCounts& need);     // weapons taken from the armory
+std::string squadProblem(const SquadDesign& s);              // "" if it can be recruited
+const char* infWeaponName(int w, Faction f);                 // Kar 98k / Mosin, MG 34 / DP-27, PzB 39 / PTRD
 
 const char* currencyName(Faction f);
 const char* factionName(Faction f);

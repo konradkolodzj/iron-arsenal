@@ -54,6 +54,8 @@ struct App {
     bool showLogistics = false, showLabour = false, showArmory = false, showDesign = false;
     bool showIntel = true, showHelp = false, showStats = false;
     int designSel = 0;
+    int bureauMode = 0;           // Design Bureau: 0 vehicles, 1 infantry squads
+    int squadSel = 0;
     // 3D design preview, drawn after ImGui over the rectangle the design bureau reserves
     bool pvOn = false;
     float pvX = 0, pvY = 0, pvW = 0, pvH = 0, pvSpin = 0.6f, pvZoom = 1;
@@ -79,11 +81,18 @@ void drawUI(App& a);
 void drawMenu(App& a);
 Color factionColor(Faction f, bool infantry);
 void designWindow(App& a);  // the Design Bureau (designer.cpp)
+void squadEditor(App& a);   // its infantry page (squads.cpp)
+// palette items of the Design Bureau: every one can be dragged onto the drawings
+enum DesignItemCat { IC_PART, IC_ENGINE, IC_GUN, IC_TURRET, IC_ROOF, IC_WHEEL, IC_TRACK, IC_SUSP, IC_ROLLER, IC_ARMOUR, IC_CARRIAGE };
+// drop item (cat, id) at (u, v) metres in a view (0 side, 1 front, 2 top; -1 = clicked in the palette, no place).
+// false and why if it is refused (the design is then unchanged)
+bool designerDrop(Design& d, const Tech& t, Faction f, int view, int cat, int id, float u, float v, std::string& msg);
 // what the Design Bureau shows, for the automatic tests: its handles on screen, the selected plate, a refused edit
 struct DesignerProbe { int kind, body, prof, idx; bool mirror; int view; float x, y; };
 extern std::vector<DesignerProbe> g_designerProbe;
 extern std::string g_designerMsg;
 extern int g_designerSel[3];
+extern float g_designerTabs[4][2]; // centres of the Selected / Vehicle / Stats / Armour tabs (for the tests)
 // mouse input made up by the automatic tests (fed to ImGui after the real input)
 struct FakeMouse { bool on = false; float x = 0, y = 0; bool down[3] = {false, false, false}; float wheel = 0; };
 extern FakeMouse g_fakeMouse;

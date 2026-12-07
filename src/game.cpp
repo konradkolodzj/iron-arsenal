@@ -48,12 +48,13 @@ void Game::init(Faction f, unsigned seed) {
     genBattlefield();
     place(B_HQ, HQ_X, HQ_Y, 0, true);
     designs = defaultDesigns(f);
+    squads = defaultSquads(f);
     stock.fill(0);
     stock[I_RIFLE] = 5;
     trainOrder = {{I_ORE, 2}, {I_COAL, 2}, {I_WOOD, 1}};
     // two squads already at the front
     for (int i = 0; i < 2; i++) {
-        Unit& u = spawnPlayerInfantry(0);
+        Unit& u = spawnSquad(squads[0]);
         u.x = rallyX + (i - 0.5f) * 2.0f;
         u.y = rallyY + (i == 0 ? -3.0f : 3.0f);
         u.hasMove = false;
@@ -913,16 +914,22 @@ void Game::updateEconomy(float dt) {
 }
 
 bool Game::recruit(int what) {
-    static const int cost[3] = {60, 80, 60};
-    if (money < cost[what]) { notify("Not enough money.", Color(1, 0.5f, 0.4f)); return false; }
-    if (what == 0 && stock[I_RIFLE] < 5) { notify("Need 5 carbines in the armory.", Color(1, 0.5f, 0.4f)); return false; }
-    if (what == 1 && (stock[I_MG] < 1 || stock[I_RIFLE] < 2)) { notify("Need 1 MG + 2 carbines.", Color(1, 0.5f, 0.4f)); return false; }
-    if (what == 2 && (stock[I_ATRIFLE] < 1 || stock[I_RIFLE] < 1)) { notify("Need 1 AT rifle + 1 carbine.", Color(1, 0.5f, 0.4f)); return false; }
-    money -= cost[what];
-    if (what == 0) stock[I_RIFLE] -= 5;
-    if (what == 1) { stock[I_MG] -= 1; stock[I_RIFLE] -= 2; }
-    if (what == 2) { stock[I_ATRIFLE] -= 1; stock[I_RIFLE] -= 1; }
-    spawnPlayerInfantry(what);
+    if (what < 0 || what >= (int)squads.size()) return false;
+    const SquadDesign& sd = squads[what];
+    std::string why = squadProblem(sd);
+    if (!why.empty()) { notify(sd.name + ": " + why, Color(1, 0.5f, 0.4f)); return false; }
+    int cost = squadMoney(sd);
+    if (money < cost) { notify("Not enough money.", Color(1, 0.5f, 0.4f)); return false; }
+    ItemCounts need{};
+    squadItems(sd, need);
+    for (int i = 1; i < I_COUNT; i++)
+        if (stock[i] < need[i]) {
+            notify("Need " + std::to_string(need[i]) + "x " + itemName(i, faction) + " in the armory.", Color(1, 0.5f, 0.4f));
+            return false;
+        }
+    money -= cost;
+    for (int i = 1; i < I_COUNT; i++) stock[i] -= need[i];
+    spawnSquad(sd);
     return true;
 }
 

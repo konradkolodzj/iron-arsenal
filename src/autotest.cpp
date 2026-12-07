@@ -288,8 +288,8 @@ void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     pak.gun = 4; pak.name = "7.5 cm PaK 40";
     g.trucks = 2;
     g.spawnVehicle(pak, 54, 20); g.spawnVehicle(pak, 54, 32);
-    g.spawnVehicle(g.designs[3], 53, 26);
-    g.spawnVehicle(g.designs[2], 52, 29);
+    g.spawnVehicle(presetDesign(3, g.faction), 53, 26);
+    g.spawnVehicle(presetDesign(2, g.faction), 52, 29);
     for (auto& u : g.units) if (u.team == 0 && u.kind != UK_INF) { u.hasMove = false; }
     g.units[g.units.size() - 4].x = 56; g.units[g.units.size() - 4].y = 20;
     g.units[g.units.size() - 3].x = 56; g.units[g.units.size() - 3].y = 32;
@@ -753,9 +753,9 @@ void runDuel(App& a, const char* dirC, Faction pf) {
              squads(g, 4, 46); addEnemy(g, E_LIGHT, 60, 20); for (int i = 0; i < 4; i++) addEnemy(g, E_INF, 61, 17.0f + i * 1.5f); }},
         {"2 PaK II + 4 squads vs 2 light tanks + 4 inf", [&](Game& g) { atguns(g, 2, 2, 44); squads(g, 4, 46); addEnemy(g, E_LIGHT, 60, 18); addEnemy(g, E_LIGHT, 60, 22); for (int i = 0; i < 4; i++) addEnemy(g, E_INF, 61, 17.0f + i * 1.5f); }},
         {"3 PaK IV + 5 squads vs 3 T-34/Pz III + 5 inf", [&](Game& g) { atguns(g, 3, 4, 44); squads(g, 5, 46); for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); for (int i = 0; i < 5; i++) addEnemy(g, E_INF, 61, 16.0f + i * 1.5f); }},
-        {"3 Pz III-ish tanks vs 3 T-34/76", [&](Game& g) { for (int i = 0; i < 3; i++) { g.spawnVehicle(g.designs[3], 44, 16.0f + i * 3); g.units.back().hasMove = false; }
+        {"3 Pz III-ish tanks vs 3 T-34/76", [&](Game& g) { for (int i = 0; i < 3; i++) { g.spawnVehicle(presetDesign(3, g.faction), 44, 16.0f + i * 3); g.units.back().hasMove = false; }
              for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); }},
-        {"3 medium tanks (gun IV, 60mm) vs 3 T-34/76", [&](Game& g) { Design d = g.designs[3]; d.gun = 4; setRoleThick(d, PL_UFP, 60); setRoleThick(d, PL_TF, 60); d.bp.turret = TB_CAST;
+        {"3 medium tanks (gun IV, 60mm) vs 3 T-34/76", [&](Game& g) { Design d = presetDesign(3, g.faction); d.gun = 4; setRoleThick(d, PL_UFP, 60); setRoleThick(d, PL_TF, 60); d.bp.turret = TB_CAST;
              for (int i = 0; i < 3; i++) { g.spawnVehicle(d, 44, 16.0f + i * 3); g.units.back().hasMove = false; }
              for (int i = 0; i < 3; i++) addEnemy(g, E_MED1, 60, 16.0f + i * 3); }},
         {"5 PaK IV + 6 squads (trenches) vs 2 heavy+2 med2+6 inf", [&](Game& g) {
@@ -807,6 +807,7 @@ void runDuel(App& a, const char* dirC, Faction pf) {
 // ================================================================ model gallery
 // a tank the old sliders could not make: a stepped nose, bevelled sponsons, a bustle turret,
 // Christie wheels on torsion bars put where we like
+static const int VK_SIDE_TEST = 0; // the bureau's side view
 static Design freeFormTank() {
     Design d = presetDesign(3, F_GERMANY);
     d.name = "Free-form test";
@@ -830,6 +831,162 @@ static Design freeFormTank() {
     if (d.wheelX.size() > 1) d.wheelX[1] += 0.12f; // not evenly spaced, on purpose
     autoLayout(d);
     return d;
+}
+
+// ================================================================ built by hand, as a player would in the bureau
+static Tech allTech() {
+    Tech t;
+    t.gunTier = 5; t.halftrack = t.medium = t.heavy = t.cast = t.large = t.wide = t.torsion = true;
+    return t;
+}
+static int g_dropFails = 0;
+static void drop(Design& d, int view, int cat, int id, float u = 0, float v = 0, bool expect = true) {
+    std::string msg;
+    bool ok = designerDrop(d, allTech(), F_GERMANY, view, cat, id, u, v, msg);
+    if (ok != expect) { g_dropFails++; LOGF("  FAIL drop cat %d id %d at %.2f,%.2f: %s\n", cat, id, u, v, msg.c_str()); }
+}
+// an armoured car on four tyres, a crew of three and an MG 34 mounted for the commander
+static Design handBuiltCar() {
+    Design d = blankDesign(DK_TANK, F_GERMANY);
+    d.name = "Hand-built car";
+    for (int t : {PA_DRIVER, PA_COMMANDER}) drop(d, -1, IC_PART, t);
+    drop(d, -1, IC_ENGINE, 0);
+    drop(d, -1, IC_PART, PA_TRANSMISSION);
+    drop(d, -1, IC_PART, PA_FUEL);
+    drop(d, VK_SIDE_TEST, IC_WHEEL, WS_TYRE, 1.25f, 0.4f);
+    drop(d, VK_SIDE_TEST, IC_WHEEL, WS_TYRE, -1.25f, 0.4f);
+    drop(d, -1, IC_PART, PA_MG); // goes to the commander
+    drop(d, VK_SIDE_TEST, IC_ARMOUR, 15, 0.0f, 0.8f);   // inside the hull: every plate 15 mm
+    drop(d, VK_SIDE_TEST, IC_ARMOUR, 30, 2.0f, 1.2f);   // the upper front plate 30 mm
+    drop(d, -1, IC_ROOF, 0);
+    return d;
+}
+// a half-track: two tyres in front, four road wheels under a track at the back, a 3.7 cm gun on an open mount
+static Design handBuiltHalftrack() {
+    Design d = blankDesign(DK_TANK, F_GERMANY);
+    d.name = "Hand-built half-track";
+    drop(d, VK_SIDE_TEST, IC_WHEEL, WS_TYRE, 1.4f, 0.4f);
+    for (float x : {-1.6f, -0.95f, -0.3f, 0.35f}) drop(d, VK_SIDE_TEST, IC_WHEEL, WS_TORSION, x, 0.4f);
+    drop(d, -1, IC_TRACK, TR_STANDARD);
+    drop(d, -1, IC_SUSP, SU_TORSION);
+    drop(d, -1, IC_ROLLER, 0);
+    for (int t : {PA_DRIVER, PA_GUNNER, PA_LOADER, PA_COMMANDER, PA_AMMO}) drop(d, -1, IC_PART, t);
+    drop(d, -1, IC_ENGINE, 0);
+    drop(d, -1, IC_PART, PA_TRANSMISSION);
+    drop(d, -1, IC_PART, PA_FUEL);
+    drop(d, -1, IC_GUN, 1);
+    drop(d, -1, IC_ROOF, 0);
+    drop(d, -1, IC_PART, PA_MG); // beside the gunner
+    return d;
+}
+
+static void runBuildTest(App& a, GLFWwindow* win, Batch& batch, const std::string& dir) {
+    Game& g = a.g;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) { LOGF("  %s %s\n", ok ? "ok  " : "FAIL", what.c_str()); if (!ok) fails++; };
+    LOGF("== built by hand from the palette\n");
+    Tech all = allTech();
+    auto stats = [&](const char* tag, const Design& d) {
+        DesignStats s = computeStats(d, all, F_GERMANY);
+        LOGF("  %-22s %5.1f t  speed %.2f  press %.2f  susp %.2f  crew %d  MGs %d/%d  wheeled %d  front %d mm  money %d\n", tag, s.weight, s.speed,
+             s.pressure, s.suspLoad, s.crew, s.mgs, s.mgParts, (int)s.wheeled, (int)s.armorF, s.moneyCost);
+        for (auto& e : s.errors) LOGF("      X %s\n", e.c_str());
+        for (auto& n : s.notes) LOGF("      ! %s\n", n.c_str());
+        return s;
+    };
+    DesignStats s0 = stats("blank hull", blankDesign(DK_TANK, F_GERMANY));
+    check(!s0.errors.empty(), "a blank hull is not buildable yet");
+    Design car = handBuiltCar();
+    DesignStats sc = stats("car (4 tyres)", car);
+    check(sc.errors.empty(), "car on four tyres is buildable");
+    check(sc.wheeled && sc.wheels == 2, "car runs on wheels, two a side");
+    check(sc.mgs == 1 && sc.mgParts == 1, "its MG is manned");
+    {
+        int t15 = 0, t30 = 0;
+        for (auto& q : car.bp.hull.side) { t15 += (int)std::lround(q.t) == 15; t30 += (int)std::lround(q.t) == 30; }
+        check(t30 == 1 && t15 >= 3, "armour plates dropped: whole hull 15 mm, front plate 30 mm");
+    }
+    Design ht = handBuiltHalftrack();
+    DesignStats sh = stats("half-track", ht);
+    check(sh.errors.empty(), "tyres in front of a track: a buildable half-track");
+    {
+        HullShape S = hullShape(ht);
+        float xa, xb;
+        trackRun(ht, S, xa, xb);
+        LOGF("    track run %.2f .. %.2f (hull %.2f .. %.2f)\n", xa, xb, S.x0, S.x1);
+        check(xb < 1.0f, "the track stops short of the front tyres");
+    }
+    check(sh.mgs == 1 && !sh.wheeled, "half-track: its MG manned, it is tracked");
+    // an MG nobody can reach: take its man away, then drop a new crewman on the gun
+    {
+        Design d = car;
+        int mg = -1;
+        for (int i = 0; i < (int)d.bp.parts.size(); i++) if (d.bp.parts[i].type == PA_MG) mg = i;
+        for (int i = (int)d.bp.parts.size(); i-- > 0;) if (d.bp.parts[i].type == PA_COMMANDER) { d.bp.parts.erase(d.bp.parts.begin() + i); if (i < mg) mg--; }
+        DesignStats s = computeStats(d, all, F_GERMANY);
+        bool says = false;
+        for (auto& e : s.errors) says = says || e.find("Machine gun") != std::string::npos;
+        check(says && s.mgs == 0 && s.mgParts == 1, "an MG with nobody beside it is refused");
+        if (mg >= 0) {
+            float b[6];
+            partBox(d, d.bp.parts[mg], b);
+            drop(d, VK_SIDE_TEST, IC_PART, PA_RADIO, (b[0] + b[1]) * 0.5f, (b[4] + b[5]) * 0.5f);
+        }
+        s = computeStats(d, all, F_GERMANY);
+        LOGF("    a radio operator dropped on it: %d of %d manned%s%s\n", s.mgs, s.mgParts, s.errors.empty() ? "" : ", ", s.errors.empty() ? "" : s.errors[0].c_str());
+        check(s.mgs == 1, "a crewman dropped on the MG mans it");
+    }
+    // refusals
+    {
+        Design d = car;
+        drop(d, -1, IC_ROLLER, 0, 0, 0, false);
+        Design at = blankDesign(DK_ATGUN, F_GERMANY);
+        drop(at, -1, IC_PART, PA_ENGINE, 0, 0, false);
+        drop(at, -1, IC_ARMOUR, 12);
+        for (int t : {PA_GUNNER, PA_LOADER, PA_COMMANDER}) drop(at, -1, IC_PART, t);
+        drop(at, -1, IC_CARRIAGE, 2);
+        DesignStats s = stats("AT gun from scratch", at);
+        check(s.errors.empty() && at.shield == 12 && at.splitTrail, "an AT gun from scratch");
+    }
+    // in battle: the car and the half-track fight; a tyre can be shot off
+    {
+        a.startGame(F_GERMANY, TEST_SEED);
+        Game& b = a.g;
+        b.tech = all;
+        b.units.clear();
+        b.spawnVehicle(car, 40, 20); b.units.back().hasMove = false;
+        b.spawnVehicle(ht, 40, 24); b.units.back().hasMove = false;
+        const Unit& c = b.units[0];
+        LOGF("    car in battle: w1 %d w2 %d wheeled %d speed %.2f\n", c.w1, c.w2, (int)c.wheeled, c.speed);
+        check(c.w1 == W_MG && c.wheeled, "the car fires its MG and runs on tyres");
+        check(b.units[1].w2 == W_MG, "the half-track has its gun and an MG");
+    }
+    // squads: men placed by hand, weapons handed out
+    {
+        a.startGame(F_GERMANY, TEST_SEED);
+        Game& b = a.g;
+        SquadDesign sd;
+        sd.name = "Assault group";
+        sd.men = {{0, 0, W_MG}, {0, 1, W_MG}, {-0.5f, 0, W_ATRIFLE}, {-0.5f, 1, W_RIFLE}, {-0.5f, -1, W_RIFLE}};
+        b.squads.push_back(sd);
+        b.money = 1000;
+        b.stock[I_RIFLE] = 10; b.stock[I_MG] = 2; b.stock[I_ATRIFLE] = 1;
+        int before = (int)b.units.size();
+        bool ok = b.recruit((int)b.squads.size() - 1);
+        check(ok && (int)b.units.size() == before + 1, "a squad designed by hand is recruited");
+        if (ok) {
+            const Unit& u = b.units.back();
+            LOGF("    %s: %d men, w1 %d w2 %d w3 %d, money left %d, MGs left %d\n", u.name.c_str(), u.men, u.w1, u.w2, u.w3, b.money, b.stock[I_MG]);
+            check(u.designed && u.w1 == W_ATRIFLE && u.w2 == W_MG && u.w3 == W_RIFLE, "every weapon of the squad fires");
+            check(b.money == 1000 - squadMoney(sd) && b.stock[I_MG] == 0 && b.stock[I_RIFLE] == 8, "it took its money and its weapons");
+            check(std::fabs(b.infScale(u, W_MG) - 2) < 0.01f && std::fabs(b.infScale(u, W_RIFLE) - 0.4f) < 0.01f, "two MGs, two rifles' worth of fire");
+        }
+        check(!b.recruit((int)b.squads.size() - 1), "a second one: no MGs left in the armory");
+        SquadDesign empty;
+        check(!squadProblem(empty).empty(), "an empty squad can't be recruited");
+    }
+    LOGF("== built by hand: %d failures, %d refused drops\n", fails, g_dropFails);
+    (void)win; (void)batch; (void)dir; (void)g;
 }
 
 // driving the Design Bureau with a made-up mouse
@@ -937,15 +1094,15 @@ static void runEditTest(App& a, GLFWwindow* win, Batch& batch, const std::string
     // the other tabs of the right panel (where they sit at 1600x900)
     a.designSel = (int)g.designs.size() - 2; // a clean preset
     fakeFrames(a, win, batch, 2);
-    struct Tab { float x; const char* name; };
-    Tab tabs[] = {{1228, "e4_vehicle_tab.png"}, {1285, "e5_stats_tab.png"}, {1340, "e6_armour_tab.png"}};
+    struct Tab { int k; const char* name; };
+    Tab tabs[] = {{1, "e4_vehicle_tab.png"}, {2, "e5_stats_tab.png"}, {3, "e6_armour_tab.png"}};
     for (auto& t : tabs) {
-        fakeClick(a, win, batch, t.x * g_ui, 92 * g_ui);
+        fakeClick(a, win, batch, g_designerTabs[t.k][0], g_designerTabs[t.k][1]);
         g_fakeMouse.x = 10; g_fakeMouse.y = 450;
         fakeFrames(a, win, batch, 2);
         shot(a, win, batch, dir, t.name);
     }
-    fakeClick(a, win, batch, 1161 * g_ui, 92 * g_ui);
+    fakeClick(a, win, batch, g_designerTabs[0][0], g_designerTabs[0][1]);
     g_fakeMouse = FakeMouse{};
     fakeFrames(a, win, batch, 2);
     LOGF("== editing: %d failures\n", fails);
@@ -1051,16 +1208,20 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
         Unit& u = g.units.back(); u.x = 56.0f + (t - 1) * 2.2f; u.y = 28; u.facing = u.turret = 0.35f; u.hasMove = false;
     }
     {
-        Design d = g.designs[2]; // half-track
+        Design d = presetDesign(2, F_GERMANY); // half-track
         g.spawnVehicle(d, 56, 32); Unit& u = g.units.back(); u.x = 56; u.y = 32; u.facing = u.turret = 0.35f; u.hasMove = false;
         Design c = presetDesign(4, F_GERMANY);
         g.spawnVehicle(c, 58.2f, 32); Unit& v = g.units.back(); v.x = 58.2f; v.y = 32; v.facing = v.turret = 0.35f; v.hasMove = false;
         Design s = presetDesign(3, F_USSR);
         g.spawnVehicle(s, 60.4f, 32); Unit& w = g.units.back(); w.x = 60.4f; w.y = 32; w.facing = w.turret = 0.35f; w.hasMove = false;
-        Design t2 = g.designs[2]; t2.gun = 4;
+        Design t2 = presetDesign(2, F_GERMANY); t2.gun = 4;
         g.spawnVehicle(t2, 62.6f, 32); Unit& h = g.units.back(); h.x = 62.6f; h.y = 32; h.facing = h.turret = 0.35f; h.hasMove = false;
         Design ff = freeFormTank();
         g.spawnVehicle(ff, 60.5f, 40); Unit& q = g.units.back(); q.x = 60.5f; q.y = 40; q.facing = 0.35f; q.turret = 0.9f; q.hasMove = false;
+        Design car = handBuiltCar(), hb = handBuiltHalftrack(), ex = presetDesign(1, F_GERMANY);
+        g.spawnVehicle(car, 58, 44); { Unit& c = g.units.back(); c.x = 58; c.y = 44; c.facing = c.turret = 0.35f; c.hasMove = false; }
+        g.spawnVehicle(hb, 60.5f, 44); { Unit& c = g.units.back(); c.x = 60.5f; c.y = 44; c.facing = c.turret = 0.35f; c.hasMove = false; }
+        g.spawnVehicle(ex, 63, 44); { Unit& c = g.units.back(); c.x = 63; c.y = 44; c.facing = c.turret = 0.35f; c.hasMove = false; }
         // towed gun behind a truck, a wreck
         Design p = g.designs[0]; p.gun = 4;
         g.spawnVehicle(p, 65, 32); Unit& tw = g.units.back(); tw.x = 65.5f; tw.y = 32; tw.facing = tw.turret = 0.35f; tw.towed = true; tw.moving = true; tw.hasMove = false;
@@ -1072,6 +1233,14 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
         u.x = 56.0f + k * 2.0f; u.y = 36; u.facing = u.turret = 0.35f; u.hasMove = false;
         u.moving = k == 0; u.bob = 0.4f;
         if (k >= 1) u.lastFired = k == 1 ? -50.0f : 99.5f;
+    }
+    {
+        SquadDesign sd;
+        sd.name = "Assault group";
+        sd.men = {{0, 0, W_MG}, {0, 1, W_MG}, {-0.5f, 0, W_ATRIFLE}, {-0.5f, 1, W_RIFLE}, {-0.5f, -1, W_RIFLE}};
+        Unit& u = g.spawnSquad(sd);
+        u.x = 69; u.y = 36; u.facing = u.turret = 0.35f; u.hasMove = false; u.lastFired = 99.5f;
+        for (auto& m : u.troops) { m.x = 69 + m.sx * 0.94f - m.sy * 0.34f; m.y = 36 + m.sx * 0.34f + m.sy * 0.94f; }
     }
     g.place(B_TRENCH, 64, 36, 0, true); g.place(B_TRENCH, 64, 37, 0, true);
     {
@@ -1088,7 +1257,7 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     struct View { const char* name; float x, y, zoom; };
     View views[] = {{"g1_soviet.png", 60.5f, 20, 2.6f}, {"g2_german.png", 60.5f, 24, 2.6f}, {"g3_guns.png", 60.5f, 28, 2.6f},
                     {"g4_mixed.png", 62, 32, 2.4f}, {"g5_infantry.png", 61, 36, 4.0f}, {"g6_closeup.png", 63, 24, 4.0f},
-                    {"g9_freeform.png", 60.5f, 40, 5.0f}};
+                    {"g9_freeform.png", 60.5f, 40, 5.0f}, {"g10_handbuilt.png", 60.5f, 44, 4.2f}};
     for (auto& v : views) {
         a.cam.zoom = v.zoom;
         a.cam.centerOn(v.x, v.y);
@@ -1105,20 +1274,33 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
     a.cam.zoom = 3.5f;
     a.cam.centerOn(2, 28.5f);
     shot(a, win, batch, dir, "g8_loco.png");
-    // the Design Bureau with a tank, a casemate, a half-track and an AT gun
+    // the Design Bureau: the example tank, things built by hand, the old presets, an AT gun
+    g.designs.push_back(presetDesign(3, F_GERMANY)); // 2
+    g.designs.push_back(presetDesign(4, F_GERMANY)); // 3
+    g.designs.push_back(presetDesign(2, F_GERMANY)); // 4
+    g.designs.push_back(handBuiltCar());             // 5
+    g.designs.push_back(handBuiltHalftrack());       // 6
+    g.designs.push_back(blankDesign(DK_TANK, F_GERMANY)); // 7
     g.designs.push_back(presetDesign(3, F_USSR));
     g.designs.push_back(presetDesign(5, F_GERMANY));
     g.designs.push_back(freeFormTank());
     a.showDesign = true;
+    a.bureauMode = 0;
     struct DShot { int sel; const char* name; };
-    DShot ds[] = {{3, "d1_medium.png"}, {(int)g.designs.size() - 3, "d2_t34.png"}, {4, "d3_casemate.png"},
-                  {2, "d4_halftrack.png"}, {0, "d5_atgun.png"}, {(int)g.designs.size() - 2, "d6_heavy.png"},
-                  {(int)g.designs.size() - 1, "d7_freeform.png"}};
+    DShot ds[] = {{1, "d0_example.png"}, {2, "d1_medium.png"}, {(int)g.designs.size() - 3, "d2_t34.png"}, {3, "d3_casemate.png"},
+                  {4, "d4_halftrack.png"}, {0, "d5_atgun.png"}, {(int)g.designs.size() - 2, "d6_heavy.png"},
+                  {(int)g.designs.size() - 1, "d7_freeform.png"}, {7, "d8_blank.png"}, {5, "d9_car.png"}, {6, "d10_handbuilt_halftrack.png"}};
     for (auto& s : ds) {
         a.designSel = s.sel;
         shot(a, win, batch, dir, s.name);
     }
+    // the infantry page
+    a.bureauMode = 1;
+    a.squadSel = 1;
+    shot(a, win, batch, dir, "d11_squads.png");
+    a.bureauMode = 0;
     runEditTest(a, win, batch, dir);
+    runBuildTest(a, win, batch, dir);
     // the UI at other window sizes (it scales with the window)
     struct WS { int w, h; const char* name; };
     WS sizes[] = {{1280, 720, "s1_1280x720.png"}, {1920, 1080, "s2_1920x1080.png"}};

@@ -71,6 +71,9 @@ struct Soldier {
     bool hole = false;           // ...that spot is his foxhole
     bool cover = false;          // ...behind this cover object
     float cx = 0, cy = 0, cstr = 0;
+    int weapon = 0;              // squads from the bureau: what he carries (W_RIFLE, W_MG, W_ATRIFLE); 0 = the old fixed squads
+    bool slot = false;           // ...and his own place in the formation drawn there
+    float sx = 0, sy = 0;
 };
 // squad orders (Unit::order)
 enum { ORD_NONE, ORD_DIG, ORD_COVER, ORD_PRONE };
@@ -109,8 +112,9 @@ struct Unit {
     float traverse = 2.0f;
     bool casemate = false;
     bool hasTurret = false;
-    WeaponId w1 = W_NONE, w2 = W_NONE;
-    float rl1 = 0, rl2 = 0;
+    WeaponId w1 = W_NONE, w2 = W_NONE, w3 = W_NONE; // w3: a squad's third kind of weapon
+    float rl1 = 0, rl2 = 0, rl3 = 0;
+    bool designed = false;     // a squad from the bureau: every man fires his own weapon
     float size = 1;
     int target = -1;      // unit id
     int targetB = -1;     // building index
@@ -145,7 +149,9 @@ struct Unit {
     bool trackOut = false; // too many road wheels shot off: immobilised
     float moveAcc = 0.55f; // hit chance kept while moving
     bool gunOut = false;   // nobody left to fire the main gun
-    bool twinMG = false;   // coaxial + bow MG
+    bool twinMG = false;   // coaxial + bow MG (or two placed MGs manned)
+    int mgParts = 0;       // machine guns placed in the bureau (they need a living crewman beside them)
+    bool wheeled = false;  // runs on tyres: a shot-off tyre slows it, losing most of a side's wheels stops it
     float burnT = 0;       // on fire
     float stunT = 0;       // crew reshuffling after a casualty
     float reloadK = 1, accK = 1, scanK = 1;
@@ -221,6 +227,7 @@ struct Game {
     ItemCounts produced{};     // statistics
     int vehiclesBuilt = 0;
     std::vector<Design> designs;
+    std::vector<SquadDesign> squads; // infantry squads designed in the bureau (recruited in the armory)
 
     std::vector<Building> buildings;
     std::vector<int> grid;     // building index per tile or -1
@@ -304,7 +311,7 @@ struct Game {
     void updateTrain(float dt);
     void updateEconomy(float dt);
     // ---- recruitment
-    bool recruit(int what); // 0 rifle squad, 1 MG team, 2 AT rifle team
+    bool recruit(int what); // squad design `what` (at the start: 0 rifle squad, 1 MG team, 2 AT rifle team)
     bool buyTruck();
     // ---- waves & battle
     void planWave();
@@ -312,6 +319,9 @@ struct Game {
     void spawnEnemy(int type, int waveNum = 0);
     int enemiesLeft() const;
     Unit& spawnPlayerInfantry(int what);
+    Unit& spawnSquad(const SquadDesign& sd);  // a squad as designed: each man with his weapon at his place
+    void refreshSquadWeapons(Unit& u);         // w1..w3 from what the men carry
+    float infScale(const Unit& u, WeaponId w) const; // how much of a full squad's fire this weapon puts out
     void spawnVehicle(const Design& d, float x, float y);
     void updateBattle(float dt);
     void fire(Unit& u, WeaponId w, Unit* tgt, int bIdx);

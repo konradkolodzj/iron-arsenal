@@ -534,8 +534,8 @@ float plateWork(float a) {
 
 // ---------------------------------------------------------------- road wheels
 float wheelRadius(int style, float trackH) {
-    static const float k[4] = {0.22f, 0.44f, 0.34f, 0.40f}; // bogie pairs, big Christie, plain, interleaved
-    return k[std::clamp(style, 0, 3)] * trackH;
+    static const float k[WHEEL_TYPES] = {0.22f, 0.44f, 0.34f, 0.40f, 0.45f}; // bogie pairs, big Christie, plain, interleaved, tyre
+    return k[std::clamp(style, 0, WHEEL_TYPES - 1)] * trackH;
 }
 
 void autoWheelX(int style, int n, float xa, float xb, float trackH, std::vector<float>& out) {
@@ -559,7 +559,7 @@ void autoWheelX(int style, int n, float xa, float xb, float trackH, std::vector<
 
 void wheelPositions(const Design& d, const HullShape& s, std::vector<float>& out) {
     if (!d.wheelX.empty() && (int)d.wheelX.size() == d.roadWheels) { out = d.wheelX; return; }
-    autoWheelX(d.wheelStyle, d.roadWheels, s.xT, s.xN, s.zF, out);
+    autoWheelX(std::min(d.wheelStyle, (int)WS_INTERLEAVED), d.roadWheels, s.xT, s.xN, s.zF, out);
 }
 
 // ---------------------------------------------------------------- meshes and armour faces

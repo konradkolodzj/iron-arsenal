@@ -33,6 +33,9 @@ const PartInfo PARTS[PA_COUNT] = {
      "Shells for the main gun. A rack in the turret is a ready rack: faster reload. A penetrating hit can detonate it."},
     {"Radio set", "RADIO", 0.4f, 0.35f, 0.3f, 0.05f, false, Color(0.5f, 0.75f, 0.85f),
      "Radio: coordinated fire with other units (+8% hit chance)."},
+    {"Machine gun", "MG", 0.5f, 0.2f, 0.22f, 0.02f, false, Color(0.6f, 0.66f, 0.72f),
+     "A machine gun (MG 34 / DT). It fires only if a crewman sits right next to it: beside the gunner it is a coaxial MG,\n"
+     "in the front of the hull a bow MG, on the roof an exposed pintle MG. Its barrel pokes out through the armour."},
 };
 
 const char* partName(int type, DKind k) {
@@ -62,12 +65,12 @@ const EngineOpt ENGINES[ENGINE_COUNT] = {
     {"Heavy V12, 700 hp", 700, 1.4f, 1.5f, 1.3f, 0.95f, 2, 2},
 };
 float trackWidthM(int tracks) {
-    static const float w[3] = {0.3f, 0.4f, 0.52f};
-    return w[std::clamp(tracks, 0, 2)];
+    static const float w[4] = {0.3f, 0.4f, 0.52f, 0.3f};
+    return w[std::clamp(tracks, 0, 3)];
 }
 const char* trackName(int t) {
-    static const char* n[] = {"Narrow tracks (0.30 m)", "Standard tracks (0.40 m)", "Wide tracks (0.52 m)"};
-    return n[std::clamp(t, 0, 2)];
+    static const char* n[] = {"Narrow tracks (0.30 m)", "Standard tracks (0.40 m)", "Wide tracks (0.52 m)", "No tracks (the wheels drive)"};
+    return n[std::clamp(t, 0, 3)];
 }
 const char* suspName(int s) {
     static const char* n[] = {"Leaf spring bogies", "Christie (big wheels)", "Torsion bar"};
@@ -125,6 +128,121 @@ bool breechBox(const Design& d, float b[6]) {
     }
     b[0] = xf - L; b[1] = xf; b[2] = -w * 0.5f; b[3] = w * 0.5f; b[4] = zc - h * 0.5f; b[5] = zc + h * 0.5f;
     return true;
+}
+
+int wheelTypeAt(const Design& d, int i) {
+    if (i >= 0 && i < (int)d.wheelT.size()) return std::clamp(d.wheelT[i], 0, WHEEL_TYPES - 1);
+    return std::clamp(d.wheelStyle, 0, WHEEL_TYPES - 1);
+}
+bool roadWheelType(int t) { return t != WS_TYRE; }
+
+void trackRun(const Design& d, const HullShape& s, float& xa, float& xb) {
+    xa = s.xT; xb = s.xN;
+    std::vector<float> wx;
+    wheelPositions(d, s, wx);
+    bool tyres = false;
+    float lo = 1e9f, hi = -1e9f, rmax = 0;
+    for (int i = 0; i < (int)wx.size(); i++) {
+        int t = wheelTypeAt(d, i);
+        if (!roadWheelType(t)) { tyres = true; continue; }
+        float r = wheelRadius(t, s.zF);
+        rmax = std::max(rmax, r);
+        lo = std::min(lo, wx[i]); hi = std::max(hi, wx[i]);
+    }
+    if (!tyres || lo > hi) return; // the track runs the length of the lower hull
+    // tyres share the side (a half-track): the track wraps the road wheels, with room for the sprocket and idler
+    xa = std::max(s.x0, lo - rmax - 0.3f);
+    xb = std::min(s.x1, hi + rmax + 0.3f);
+}
+
+static bool nearBox(const float a[6], const float b[6], float gap) {
+    float dx = std::max({a[0] - b[1], b[0] - a[1], 0.0f});
+    float dy = std::max({a[2] - b[3], b[2] - a[3], 0.0f});
+    float dz = std::max({a[4] - b[5], b[4] - a[5], 0.0f});
+    return dx * dx + dy * dy + dz * dz <= gap * gap;
+}
+
+void mannedMGs(const Design& d, std::vector<int>& mgIdx, std::vector<bool>& manned) {
+    mgIdx.clear();
+    manned.clear();
+    std::vector<int> crew;
+    for (int i = 0; i < (int)d.bp.parts.size(); i++) {
+        if (d.bp.parts[i].type == PA_MG) mgIdx.push_back(i);
+        else if (isCrew(d.bp.parts[i].type)) crew.push_back(i);
+    }
+    manned.assign(mgIdx.size(), false);
+    std::vector<bool> busy(crew.size(), false);
+    // gunners first (a coaxial MG is fired by the gunner as well as the main gun), then whoever is free
+    for (int pass = 0; pass < 2; pass++)
+        for (size_t k = 0; k < mgIdx.size(); k++) {
+            if (manned[k]) continue;
+            float mb[6];
+            partBox(d, d.bp.parts[mgIdx[k]], mb);
+            for (size_t c = 0; c < crew.size(); c++) {
+                if (busy[c]) continue;
+                bool gunner = d.bp.parts[crew[c]].type == PA_GUNNER;
+                if ((pass == 0) != gunner) continue;
+                float cb[6];
+                partBox(d, d.bp.parts[crew[c]], cb);
+                if (!nearBox(mb, cb, 0.3f)) continue;
+                manned[k] = true;
+                busy[c] = true;
+                break;
+            }
+        }
+}
+
+static bool partInTurretS(const Design& d, const HullShape& s, const Part& p);
+bool placeMGNear(Design& d, int crew) {
+    if (crew < 0 || crew >= (int)d.bp.parts.size()) return false;
+    Part c = d.bp.parts[crew];
+    float cb[6];
+    partBox(d, c, cb);
+    float br[6];
+    bool coax = c.type == PA_GUNNER && breechBox(d, br);
+    HullShape S = hullShape(d);
+    struct T3 { float x, y, z; };
+    std::vector<T3> tries;
+    const float L = PARTS[PA_MG].sx, W = PARTS[PA_MG].sy; // the MG points forward: L along x
+    if (coax) { // beside the breech, on the gunner's side, flush with the mantlet
+        float side = c.y >= 0 ? 1.0f : -1.0f;
+        for (float dy = 0.0f; dy <= 0.3f; dy += 0.05f)
+            for (float dx = 0.0f; dx <= 0.4f; dx += 0.1f)
+                tries.push_back({br[1] - 0.2f - dx, (side > 0 ? br[3] + 0.12f : br[2] - 0.12f) + side * dy, (br[4] + br[5]) * 0.5f - 0.11f});
+    }
+    float h = cb[5] - cb[4];
+    // in front of him (a bow MG through the plate ahead), then beside him, then on the roof above him (a pintle)
+    for (float gap : {0.03f, 0.15f, 0.27f})
+        for (float k = 0.3f; k <= 0.85f; k += 0.1f)
+            for (float dy : {0.0f, 0.15f, -0.15f, 0.3f, -0.3f})
+                tries.push_back({cb[1] + L * 0.5f + gap, c.y + dy, cb[4] + h * k - 0.11f});
+    for (float gap : {0.03f, 0.15f, 0.27f})
+        for (float k = 0.3f; k <= 0.85f; k += 0.1f)
+            for (float dx : {0.2f, 0.0f, 0.4f, -0.2f})
+                for (float side : {1.0f, -1.0f})
+                    tries.push_back({c.x + dx, side > 0 ? cb[3] + W * 0.5f + gap : cb[2] - W * 0.5f - gap, cb[4] + h * k - 0.11f});
+    for (float dx : {0.2f, 0.0f, 0.4f, -0.2f})
+        for (float dy : {0.0f, 0.15f, -0.15f}) {
+            float x = c.x + dx;
+            float top = S.turret && partInTurretS(d, S, c) ? S.tz1 : S.topAt(x);
+            for (float dz : {0.0f, 0.05f, 0.12f}) tries.push_back({x, c.y + dy, top + dz});
+        }
+    Part m;
+    m.type = PA_MG;
+    d.bp.parts.push_back(m);
+    int idx = (int)d.bp.parts.size() - 1;
+    for (auto& t : tries) {
+        d.bp.parts[idx].x = t.x; d.bp.parts[idx].y = t.y; d.bp.parts[idx].z = t.z;
+        if (!partProblem(d, idx).empty()) continue;
+        std::vector<int> mi;
+        std::vector<bool> mn;
+        mannedMGs(d, mi, mn);
+        bool ok = false;
+        for (size_t k = 0; k < mi.size(); k++) if (mi[k] == idx) ok = mn[k];
+        if (ok) return true;
+    }
+    d.bp.parts.pop_back();
+    return false;
 }
 
 // a part turns with the turret if it reaches above the turret base and stands on the turret floor
@@ -195,7 +313,19 @@ static std::string partProblemS(const Design& d, const HullShape& s, const float
         return "";
     }
     bool person = isPerson(p.type);
-    if (!boxInside(d, s, b, person)) {
+    if (p.type == PA_MG) {
+        // ball mount: the back of the gun is inside, the barrel end may pass through the plate; or a pintle on the roof
+        float back[6] = {b[0], b[0] + (b[1] - b[0]) * 0.45f, b[2], b[3], b[4], b[5]};
+        bool ball = boxInside(d, s, back, false);
+        float cx = (b[0] + b[1]) * 0.5f;
+        bool roof = false;
+        if (!ball) {
+            float top = s.topAt(cx);
+            if (s.inHull(cx, p.y, top - 0.02f) && b[4] > top - 0.03f && b[4] < top + 0.3f) roof = true;
+            if (s.turret && s.inTurret(cx, p.y, s.tz1 - 0.02f) && b[4] > s.tz1 - 0.03f && b[4] < s.tz1 + 0.3f) roof = true;
+        }
+        if (!ball && !roof) return "Must sit inside the hull or turret (its barrel may poke out) or on the roof";
+    } else if (!boxInside(d, s, b, person)) {
         bool high = b[5] > s.zR + 0.02f;
         if (high && s.turret) return "Sticks out of the hull or turret";
         return high ? "Sticks out through the roof" : "Sticks out of the hull";
@@ -224,6 +354,7 @@ static std::string partProblemS(const Design& d, const HullShape& s, const float
         case PA_TRANSMISSION:
         case PA_FUEL:
             if (inT) return "Belongs in the hull";
+            if (p.type == PA_TRANSMISSION && d.tracks == TR_NONE) break; // wheels: the drive shafts reach anywhere
             if (p.type == PA_TRANSMISSION && b[1] < s.xN - 1.5f && b[0] > s.xT + 1.5f)
                 return "Must sit at the front or the rear (next to the drive sprockets)";
             break;
@@ -310,6 +441,9 @@ bool autoPlace(Design& d, int type, float nearX, float nearY, float nearZ) {
             for (float k = 0.15f; k <= 0.56f; k += 0.1f) zs.push_back(s.zR + k - sz);
             if (s.turret && std::fabs(s.tz0 - s.zR) > 0.05f)
                 for (float k = 0.15f; k <= 0.56f; k += 0.1f) zs.push_back(s.tz0 + k - sz);
+        } else if (type == PA_MG) { // anywhere from the floor to a pintle on the roof
+            for (float z = s.zB; z <= s.zR + 0.25f; z += 0.1f) zs.push_back(z);
+            if (s.turret) for (float z = s.tz0; z <= s.tz1 + 0.25f; z += 0.1f) zs.push_back(z);
         } else {
             zs.push_back(s.zB + 0.3f);
             zs.push_back(s.zF);
@@ -345,9 +479,11 @@ void autoLayout(Design& d) {
     bool frontDrive = true;
     for (auto& q : d.bp.parts) if (q.type == PA_TRANSMISSION) frontDrive = q.x >= 0;
     std::vector<int> types;
+    int nMG = 0;
     for (int t : order)
         for (auto& q : d.bp.parts)
             if (q.type == t) types.push_back(t);
+    for (auto& q : d.bp.parts) if (q.type == PA_MG) nMG++;
     d.bp.parts.clear();
     for (int t : types) {
         if (t == PA_TRANSMISSION && !frontDrive) {
@@ -356,6 +492,21 @@ void autoLayout(Design& d) {
             continue;
         }
         autoPlace(d, t);
+    }
+    // the machine guns go back beside a crewman each: the gunner first (coaxial), then the others
+    static const int crewPref[] = {PA_GUNNER, PA_RADIO, PA_COMMANDER, PA_LOADER, PA_PASSENGER, PA_DRIVER};
+    std::vector<bool> used(d.bp.parts.size(), false);
+    for (int k = 0; k < nMG; k++) {
+        bool done = false;
+        for (int t : crewPref) {
+            for (int i = 0; i < (int)used.size() && !done; i++) {
+                if (used[i] || d.bp.parts[i].type != t) continue;
+                used[i] = true;
+                done = placeMGNear(d, i);
+            }
+            if (done) break;
+        }
+        if (!done) autoPlace(d, PA_MG);
     }
 }
 
@@ -477,23 +628,42 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     if (sh.W > 3.8f) err("Wider than 3.8 m: too wide for the railway");
     if (sh.zR > 3.2f || (sh.turret && sh.tz1 > 3.6f)) err("Too tall");
 
-    // ---- running gear
-    int style = std::clamp(d.wheelStyle, 0, 3), susp = std::clamp(d.susp, 0, 2);
-    int nW = ht ? 5 : d.roadWheels;
+    // ---- running gear: any wheels in any order (road wheels of every kind, tyres), with or without tracks
+    int style = std::clamp(d.wheelStyle, 0, WHEEL_TYPES - 1), susp = std::clamp(d.susp, 0, 2);
+    bool tracked = ht || d.tracks != TR_NONE;
     std::vector<float> wx;
-    float wr = wheelRadius(style, sh.zF);
+    std::vector<int> wt;
+    float runA = sh.xT, runB = sh.xN;
+    int nRoad = 0, nTyre = 0;
     if (!ht) {
-        if (nW < 2 || nW > 12) err("Road wheels must be 2..12 per side");
-        wheelPositions(d, sh, wx);
-        std::sort(wx.begin(), wx.end());
-        bool out = false, lap = false;
+        std::vector<float> raw;
+        wheelPositions(d, sh, raw);
+        std::vector<std::pair<float, int>> ws;
+        for (int i = 0; i < (int)raw.size(); i++) ws.push_back({raw[i], wheelTypeAt(d, i)});
+        std::sort(ws.begin(), ws.end());
+        for (auto& w : ws) { wx.push_back(w.first); wt.push_back(w.second); }
+        trackRun(d, sh, runA, runB);
+        bool out = false, lap = false, sticks = false;
         for (size_t i = 0; i < wx.size(); i++) {
-            if (wx[i] - wr < sh.xT - 0.25f || wx[i] + wr > sh.xN + 0.25f) out = true;
-            if (i > 0 && wx[i] - wx[i - 1] < (style == WS_INTERLEAVED ? wr * 0.95f : 2 * wr * 0.97f)) lap = true;
+            float r = wheelRadius(wt[i], sh.zF);
+            if (roadWheelType(wt[i])) nRoad++; else nTyre++;
+            if (tracked && roadWheelType(wt[i])) { if (wx[i] - r < runA - 0.25f || wx[i] + r > runB + 0.25f) out = true; }
+            else if (wx[i] - r < sh.x0 - 0.7f || wx[i] + r > sh.x1 + 0.7f) sticks = true;
+            if (i > 0) {
+                float rp = wheelRadius(wt[i - 1], sh.zF);
+                bool inter = wt[i] == WS_INTERLEAVED && wt[i - 1] == WS_INTERLEAVED;
+                if (wx[i] - wx[i - 1] < (inter ? std::max(r, rp) * 0.95f : (r + rp) * 0.97f)) lap = true;
+            }
         }
+        if (wx.empty()) err("No wheels: drag road wheels or tyres onto the hull");
+        else if (wx.size() < 2) err("Needs at least 2 wheels a side");
+        if (wx.size() > 16) err("At most 16 wheels a side");
+        if (tracked && !wx.empty() && nRoad < 2) err("Tracks need at least 2 road wheels a side (tyres don't run inside a track)");
         if (out) err("A road wheel sticks out of the track run");
-        if (lap) err(style == WS_INTERLEAVED ? "Road wheels too close even interleaved" : "Road wheels overlap (space them out, pick smaller wheels or interleave them)");
+        if (sticks) err("A wheel sticks out too far past the hull");
+        if (lap) err("Wheels overlap (space them out, use smaller wheels or interleave them)");
     }
+    int nW = ht ? 5 : (int)wx.size();
 
     // ---- parts
     int nDriver = 0, nGunner = 0, nLoader = 0, nCmd = 0, nRadio = 0, nPax = 0, nEngine = 0, nTrans = 0, nFuel = 0, nAmmo = 0, nSet = 0;
@@ -525,13 +695,27 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
         }
     }
     if (nDriver < 1) err("No driver");
-    if (nGunner < 1) err("No gunner");
+    if (gun > 0 && nGunner < 1) err("No gunner for the main gun");
     if (nEngine != 1) err(nEngine ? "Only one engine fits the drivetrain" : "No engine");
     if (nTrans != 1) err(nTrans ? "Only one transmission" : "No transmission");
     if (nFuel < 1) err("No fuel tank");
     if (gun > 0 && nAmmo < 1) err("No ammunition rack for the main gun");
     int crew = nDriver + nGunner + nLoader + nCmd + nRadio;
-    if (crew < 2) err("Needs at least 2 crew");
+    if (crew < (gun > 0 ? 2 : 1)) err(gun > 0 ? "Needs at least 2 crew" : "Needs a crew");
+    // machine guns: placed ones need a crewman beside them; older designs have a coaxial and a bow MG built in
+    {
+        std::vector<int> mi;
+        std::vector<bool> mn;
+        mannedMGs(d, mi, mn);
+        s.mgParts = (int)mi.size();
+        for (size_t k = 0; k < mi.size(); k++) {
+            if (mn[k]) { s.mgs++; continue; }
+            s.badParts.push_back(mi[k]);
+            err("Machine gun: no crewman can reach it (put one right next to it)");
+        }
+        if (s.mgParts == 0 && d.coaxMG) s.mgs = (gun == 0 ? 1 : 0) + (gun > 0 ? 1 : 0) + (nRadio > 0 ? 1 : 0);
+        if (gun == 0 && s.mgs == 0) note("Unarmed: drag in a gun or a machine gun (with a crewman next to it)");
+    }
     // ---- gun mount
     float br[6];
     if (breechBox(d, br) && !bp.openTop) {
@@ -605,13 +789,14 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
             vol += l * 2 * sh.halfWAt(z) * dz;
         }
     }
-    float run = std::max(1.0f, sh.xN - sh.xT);
+    float run = std::max(1.0f, runB - runA);
     float gear;
+    static const float wheelM[WHEEL_TYPES] = {0.12f, 0.26f, 0.17f, 0.2f, 0.14f}; // bogie pair wheel, big Christie, plain, interleaved, tyre
+    static const float springM[3] = {0.01f, 0.04f, 0.03f};
     if (ht) gear = 1.7f;
     else {
-        static const float wheelM[4] = {0.12f, 0.26f, 0.17f, 0.2f}; // bogie pair wheel, big Christie, plain, interleaved
-        static const float springM[3] = {0.01f, 0.04f, 0.03f};
-        gear = 0.55f * sh.trackW * run * 2 + nW * 2 * (wheelM[style] + springM[susp]) + d.rollers * 2 * 0.03f;
+        gear = (tracked ? 0.55f * sh.trackW * run * 2 + d.rollers * 2 * 0.03f : 0.0f);
+        for (int t : wt) gear += 2 * (wheelM[t] + springM[susp]);
     }
     s.weight = hullPl + turPl + gear + partMass + GUN_WEIGHT[gun] + 0.5f + 0.03f * vol + (sh.turret ? 0.3f : 0.0f);
     if (s.weight > 14 && !t.medium) err("Over 14 t: needs the medium chassis tech (survive more attacks)");
@@ -628,30 +813,46 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
         if (s.weight > 9.5f) { s.speed *= 9.5f / s.weight; note("Heavy for a half-track: slow"); }
     } else {
         static const float suspK[3] = {1.0f, 1.15f, 1.08f};
-        s.speed = 0.06f * pw * suspK[susp];
-        float contact = run * 0.82f;
-        s.pressure = s.weight * 1000.0f / (2 * sh.trackW * 100 * contact * 100);
-        if (s.pressure > 1.05f) {
-            s.speed *= std::max(0.5f, 1.05f / s.pressure);
-            note("High ground pressure: the tracks sink (wider tracks or a longer hull)");
+        s.speed = 0.06f * pw * suspK[susp] * (tracked ? 1.0f : 1.3f); // wheels roll faster than tracks
+        s.wheeled = !tracked;
+        if (tracked) {
+            float contact = run * 0.82f;
+            float share = nW > 0 ? (float)nRoad / nW : 1.0f; // the tyres of a half-track carry the rest
+            s.pressure = s.weight * share * 1000.0f / (2 * sh.trackW * 100 * contact * 100);
+            if (s.pressure > 1.05f) {
+                s.speed *= std::max(0.5f, 1.05f / s.pressure);
+                note("High ground pressure: the tracks sink (wider tracks or a longer run)");
+            }
+        } else if (nW > 0) {
+            s.pressure = s.weight * 1000.0f / (2 * nW * 600.0f); // about 600 cm^2 of tyre on the ground each
+            if (s.pressure > 2.5f) {
+                s.speed *= std::max(0.3f, 2.5f / s.pressure);
+                note("Heavy for wheels: they sink into soft ground (more wheels, or tracks)");
+            }
         }
-        // every road wheel carries its share: more (or bigger) wheels ride smoother and faster over rough ground
+        // every wheel carries its share: more (or bigger) wheels ride smoother and faster over rough ground
         static const float cap[3] = {1.5f, 2.8f, 3.6f};
-        static const float capW[4] = {0.8f, 1.2f, 1.0f, 1.1f};
-        float capacity = 2 * nW * cap[susp] * capW[style];
+        static const float capW[WHEEL_TYPES] = {0.8f, 1.2f, 1.0f, 1.1f, 1.0f};
+        float capacity = 0;
+        for (int t : wt) capacity += 2 * cap[susp] * capW[t];
         s.suspLoad = s.weight / std::max(0.1f, capacity);
+        if (s.suspLoad > 2.4f && !wt.empty()) { // no wheels at all is reported once, above
+            char buf[128];
+            snprintf(buf, sizeof buf, "The wheels and springs can't carry %.0f t (add wheels, bigger wheels or stronger springs)", s.weight);
+            err(buf);
+        }
         s.rideK = std::clamp(1.12f - 0.22f * s.suspLoad, 0.8f, 1.1f);
         if (s.suspLoad > 1) {
             s.rideK *= std::max(0.5f, 1 / s.suspLoad);
             note("Overloaded suspension: slow (more road wheels, bigger wheels or stronger springs)");
         }
         s.speed *= s.rideK;
-        if (d.rollers == 0 && (style == WS_BOGIE || style == WS_TORSION)) {
+        if (tracked && d.rollers == 0 && (style == WS_BOGIE || style == WS_TORSION)) {
             s.speed *= 0.92f;
             note("Small road wheels without return rollers: the track sags and slaps (-8% speed)");
         }
         static const float suspAcc[3] = {0.0f, 0.02f, 0.04f};
-        s.moveAcc = std::clamp(0.64f - 0.14f * s.suspLoad + suspAcc[susp] + std::min(0.06f, 0.01f * (nW - 4)), 0.35f, 0.72f);
+        s.moveAcc = std::clamp(0.64f - 0.14f * s.suspLoad + suspAcc[susp] + std::min(0.06f, 0.01f * (nW - 4)) - (tracked ? 0.0f : 0.04f), 0.35f, 0.72f);
     }
     s.speed = std::clamp(s.speed, 0.12f, 1.6f);
     s.turnRate = std::clamp(1.75f - 0.022f * s.weight, 0.5f, 1.6f);
@@ -665,7 +866,7 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     s.size = std::clamp(0.35f + 0.09f * side, 0.5f, 1.45f);
     s.crew = crew;
     s.passengers = nPax;
-    s.bowMG = nRadio > 0;
+    s.bowMG = s.mgParts == 0 && d.coaxMG && nRadio > 0;
     s.reloadK = (nLoader == 0 && gun >= 2) ? 1.7f : 1.0f;
     if (readyRack) s.reloadK *= 0.85f;
     s.accK = (nSet > 0 ? 1.08f : 1.0f) * (nCmd > 0 ? 1.0f : 0.9f);
@@ -678,9 +879,18 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     A.faces = faces;
     A.openTop = bp.openTop;
     A.turret = sh.turret;
-    static const float wheelArm[4] = {14, 24, 18, 30};
-    A.wheelArmor = ht ? 10.0f : wheelArm[style];
-    A.wheelCover = ht ? 0.3f : std::clamp(nW * 2 * wr * (style == WS_INTERLEAVED ? 1.25f : 1.0f) / run, 0.0f, 0.95f);
+    static const float wheelArm[WHEEL_TYPES] = {14, 24, 18, 30, 6};
+    if (ht) { A.wheelArmor = 10; A.wheelCover = 0.3f; }
+    else {
+        float cov = 0, arm = 0;
+        for (int t : wt) {
+            float r = wheelRadius(t, sh.zF);
+            cov += 2 * r * (t == WS_INTERLEAVED ? 1.25f : 1.0f);
+            arm += wheelArm[t] * 2 * r;
+        }
+        A.wheelArmor = cov > 0 ? arm / cov : 0;
+        A.wheelCover = std::clamp(cov / (tracked ? run : std::max(1.0f, sh.x1 - sh.x0)), 0.0f, 0.95f);
+    }
     // the plate a shell from each direction is most likely to meet, and the protection overall
     auto faceZ = [](const ArmorFace& f) {
         float z = 0;
@@ -740,7 +950,13 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
         note(buf);
     }
     if (bp.openTop) note("Open top: the crew can be hit by rifles and machine guns");
-    if (nRadio > 0) note("Radio operator mans a bow MG");
+    if (s.bowMG) note("Radio operator mans a bow MG");
+    if (s.mgParts > 0) {
+        char buf[96];
+        snprintf(buf, sizeof buf, "%d of %d machine guns manned", s.mgs, s.mgParts);
+        note(buf);
+    }
+    if (!ht && !tracked && nW > 0) note("Wheeled: fast, but a shot-off tyre slows it and the tyres sink when it is heavy");
 
     // ---- bill of materials: sloped plates need bevelled edges, angled joints and bending (more hull sections)
     b[I_HULL] = std::max(2, (int)std::lround(1 + 0.8f * hullWork));
@@ -750,15 +966,18 @@ DesignStats computeStats(const Design& d, const Tech& t, Faction f) {
     }
     if (ht) { b[I_TRACK] = 4; b[I_WHEEL] = 2 + 6; }
     else {
-        b[I_TRACK] = (int)std::ceil(run * sh.trackW * 2 * 2.2f);
-        b[I_WHEEL] = (int)std::lround(nW * 2 * (style == WS_CHRISTIE ? 1.5f : 1.0f)) + d.rollers;
+        b[I_TRACK] = tracked ? (int)std::ceil(run * sh.trackW * 2 * 2.2f) : 0;
+        float wheels = 0;
+        int tyres = 0;
+        for (int t : wt) { if (t == WS_TYRE) tyres++; else wheels += t == WS_CHRISTIE ? 1.5f : 1.0f; }
+        b[I_WHEEL] = (int)std::lround(wheels * 2) + tyres * 2 + (tracked ? d.rollers : 0);
+        b[I_RUBBER] += tyres * 2;
     }
     b[I_ENGINE] = ENGINES[e].engines;
     int springs = ht ? 0 : (susp == SU_LEAF ? nW / 4 : (nW + 2) / 3);
     b[I_MECH] = 2 + (sh.turret ? 1 : 0) + springs + (gun > 0 ? 1 : 0) + nSet;
     if (gun > 0) b[gunItem(gun)] += 1;
-    int mgs = (gun == 0 ? 1 : 0) + (d.coaxMG && gun > 0 ? 1 : 0) + (nRadio > 0 ? 1 : 0);
-    b[I_MG] = mgs;
+    b[I_MG] = s.mgParts > 0 ? s.mgParts : s.mgs;
     b[I_RIFLE] = nPax;
     int extra = std::max(0, nPlates - 18); // every plate past a plain box hull and turret: more cutting and welding
     s.buildTime = 15 + s.weight * 1.3f + 2.0f * slopeCost + 0.5f * extra;
@@ -812,9 +1031,23 @@ Look designLook(const Design& d, Faction f) {
     L.bp = true;
     L.openTop = bp.openTop;
     L.hullMG = false;
+    int nMGParts = 0;
+    for (auto& p : bp.parts) if (p.type == PA_MG) nMGParts++;
+    L.coax = nMGParts == 0 && d.coaxMG; // older designs: the MGs are built in, not placed
     for (auto& p : bp.parts) {
         if (p.type == PA_TRANSMISSION) L.frontDrive = p.x >= 0;
-        if (p.type == PA_RADIO) L.hullMG = true;
+        if (p.type == PA_RADIO && L.coax) L.hullMG = true;
+    }
+    L.nMG = 0;
+    for (auto& p : bp.parts) {
+        if (p.type != PA_MG || L.nMG >= 8) continue;
+        float b[6];
+        partBox(d, p, b);
+        float x = (b[0] + b[1]) * 0.5f, z = (b[4] + b[5]) * 0.5f;
+        bool inT = s.turret && partInTurretS(d, s, p);
+        if (inT) { x -= s.tx; z -= s.tz0; }
+        L.mg[L.nMG][0] = x * T; L.mg[L.nMG][1] = p.y * T; L.mg[L.nMG][2] = z * T; L.mg[L.nMG][3] = inT ? 1.0f : 0.0f;
+        L.nMG++;
     }
     float len = std::max(0.5f, s.x1 - s.x0);
     L.len = len * T;
@@ -833,14 +1066,21 @@ Look designLook(const Design& d, Faction f) {
         return L;
     }
     L.wheels = std::clamp(d.roadWheels, 1, 16);
-    L.wheelStyle = std::clamp(d.wheelStyle, 0, 3);
+    L.wheelStyle = std::clamp(d.wheelStyle, 0, WHEEL_TYPES - 1);
     L.rollers = std::clamp(d.rollers, 0, 6);
-    L.returnRollers = L.rollers > 0;
+    L.tracked = d.tracks != TR_NONE;
+    L.returnRollers = L.rollers > 0 && L.tracked;
     {
         std::vector<float> wx;
         wheelPositions(d, s, wx);
-        L.nwx = std::min(16, (int)wx.size());
-        for (int i = 0; i < L.nwx; i++) L.wx[i] = wx[i] * T;
+        std::vector<std::pair<float, int>> ws;
+        for (int i = 0; i < (int)wx.size(); i++) ws.push_back({wx[i], wheelTypeAt(d, i)});
+        std::sort(ws.begin(), ws.end());
+        L.nwx = std::min(16, (int)ws.size());
+        for (int i = 0; i < L.nwx; i++) { L.wx[i] = ws[i].first * T; L.wt[i] = ws[i].second; }
+        float a, b;
+        trackRun(d, s, a, b);
+        L.trackX0 = a * T; L.trackX1 = b * T;
     }
     if (!s.turret) { L.turret = TS_NONE; L.casemate = true; }
     else {
@@ -900,10 +1140,10 @@ static Design buildPreset(int which, Faction f) {
             for (int i = 0; i < 4; i++) { Part p; p.type = types[i]; p.x = px[i]; p.y = py[i]; p.z = 0; b.parts.push_back(p); }
             return d;
         }
-        case 1: // light tank
+        case 1: // the example: an early light tank, its coaxial MG placed beside the gunner like any other part
             d.kind = DK_TANK;
-            d.name = de ? "Panzer II-ish" : "T-26-ish";
-            d.gun = 1; d.coaxMG = true; d.engine = 0;
+            d.name = de ? "Panzer II (example)" : "T-26 (example)";
+            d.gun = 1; d.coaxMG = false; d.engine = 0;
             d.tracks = TR_NARROW; d.susp = SU_LEAF; d.roadWheels = de ? 5 : 8;
             b.len = 4.6f; b.wid = de ? 1.5f : 1.75f; b.lowH = 0.62f; b.upH = 0.52f;
             b.aUFP = de ? 15 : 25; b.aLFP = 40; b.aSide = 0; b.aRear = 10; b.aRearL = 30;
@@ -912,6 +1152,8 @@ static Design buildPreset(int which, Faction f) {
             if (de) setThick(b, {30, 30, 15, 15, 15, 10, 10, 5, 30, 15, 15, 10});
             else setThick(b, {15, 15, 15, 15, 15, 15, 10, 6, 15, 15, 15, 10});
             addParts(d, {PA_TRANSMISSION, PA_ENGINE, PA_DRIVER, PA_GUNNER, PA_COMMANDER, PA_AMMO, PA_FUEL}, de);
+            for (int i = 0; i < (int)b.parts.size(); i++)
+                if (b.parts[i].type == PA_GUNNER) { placeMGNear(d, i); break; }
             return d;
         case 2: // half-track
             d.kind = DK_HALFTRACK;
@@ -986,10 +1228,32 @@ Design presetDesign(int which, Faction f) {
     return cache[fi][which];
 }
 
+// the bureau starts with the AT gun the factory needs from the first day, and one example of a whole tank;
+// everything else is built by hand from blankDesign
 std::vector<Design> defaultDesigns(Faction f) {
-    std::vector<Design> v;
-    for (int i = 0; i <= 4; i++) v.push_back(presetDesign(i, f));
-    return v;
+    return {presetDesign(0, f), presetDesign(1, f)};
+}
+
+Design blankDesign(DKind k, Faction f) {
+    if (k == DK_ATGUN) { // the carriage and gun, no crew yet
+        Design d = presetDesign(0, f);
+        d.name = "New AT gun";
+        d.bp.parts.clear();
+        return d;
+    }
+    Design d;
+    d.kind = DK_TANK;
+    d.name = "New vehicle";
+    d.gun = 0; d.coaxMG = false; d.engine = 0;
+    d.tracks = TR_NONE; d.susp = SU_LEAF; d.roadWheels = 0; d.wheelStyle = WS_TORSION; d.rollers = 0;
+    Blueprint& b = d.bp;
+    b.len = 4.0f; b.wid = 1.4f; b.lowH = 0.55f; b.upH = 0.55f;
+    b.aUFP = 0; b.aLFP = 0; b.aSide = 0; b.aRear = 0; b.aRearL = 0;
+    b.turret = TB_NONE; b.openTop = false; b.tx = 0;
+    for (float& t : b.thick) t = 10;
+    b.parts.clear();
+    shapeFromParams(b, trackWidthM(d.tracks));
+    return d;
 }
 
 // ---------------------------------------------------------------- enemy vehicles

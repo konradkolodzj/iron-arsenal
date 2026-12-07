@@ -581,13 +581,27 @@ static void armoryWindow(App& a) {
     if (!ImGui::Begin("Armory & Recruitment", &a.showArmory)) { ImGui::End(); return; }
     ImGui::SeparatorText("Recruit (arms come from the armory stock)");
     bool de = g.faction == F_GERMANY;
-    char l[128];
-    snprintf(l, sizeof l, "%s - 5 men\n5x %s + 60", de ? "Grenadier squad" : "Rifle squad", itemName(I_RIFLE, g.faction));
-    if (ImGui::Button(l, ImVec2(ui(400), 0))) g.recruit(0);
-    snprintf(l, sizeof l, "%s - 3 men\n1x %s + 2 carbines + 80", de ? "MG 34 team" : "DP-27 MG team", itemName(I_MG, g.faction));
-    if (ImGui::Button(l, ImVec2(ui(400), 0))) g.recruit(1);
-    snprintf(l, sizeof l, "%s - 2 men\n1x %s + 1 carbine + 60", de ? "PzB 39 AT team" : "PTRD AT team", itemName(I_ATRIFLE, g.faction));
-    if (ImGui::Button(l, ImVec2(ui(400), 0))) g.recruit(2);
+    char l[256];
+    for (int i = 0; i < (int)g.squads.size(); i++) {
+        const SquadDesign& sd = g.squads[i];
+        ItemCounts need{};
+        squadItems(sd, need);
+        std::string arms;
+        bool have = true;
+        for (int k = 1; k < I_COUNT; k++)
+            if (need[k] > 0) {
+                arms += (arms.empty() ? "" : " + ") + std::to_string(need[k]) + "x " + itemName(k, g.faction);
+                if (g.stock[k] < need[k]) have = false;
+            }
+        std::string why = squadProblem(sd);
+        snprintf(l, sizeof l, "%s - %d men\n%s + %d%s##sq%d", sd.name.c_str(), (int)sd.men.size(), why.empty() ? arms.c_str() : why.c_str(),
+                 squadMoney(sd), have ? "" : "  (short of arms)", i);
+        ImGui::BeginDisabled(!why.empty());
+        if (ImGui::Button(l, ImVec2(ui(400), 0))) g.recruit(i);
+        ImGui::EndDisabled();
+    }
+    if (ImGui::SmallButton("Design squads...")) { a.showDesign = true; a.bureauMode = 1; }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("In the Design Bureau: place the men and hand out the weapons.");
     ImGui::SeparatorText("Motor pool");
     snprintf(l, sizeof l, "Buy truck (%s) - 250", de ? "Opel Blitz" : "ZiS-5");
     if (ImGui::Button(l, ImVec2(ui(400), 0))) g.buyTruck();
@@ -698,6 +712,14 @@ static void helpWindow(App& a) {
         "Tanks need hull sections (plate -> bending press), track links and turret castings (foundry), "
         "road wheels (wheel shop, needs rubber), engines (engine works) and a gun.\n"
         "Inserters pick only what the target machine needs, so a mixed 'main belt' running past machines works.");
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "Design Bureau");
+    ImGui::TextWrapped(
+        "Everything is drag and drop. Press '+ Vehicle' for an empty hull (or '+ Example' for a ready Panzer II / T-26), "
+        "then drag crew, engine, gun, wheels or tyres, tracks (or none), turret and armour from the palette on the left onto the drawings.\n"
+        "A machine gun fires only with a crewman beside it: drop it on him.\n"
+        "Armour: drop a thickness chip on a plate (or inside the hull for all its plates), or click a plate and use the sliders in the Selected tab.\n"
+        "'Infantry squads' (top left): place the men of a squad and drag weapons onto them; recruit it in the Armory.");
     ImGui::Spacing();
     ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "Combat");
     ImGui::TextWrapped(

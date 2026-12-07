@@ -3,7 +3,9 @@
 // edits their side outline and the front view their cross-section. Drag a corner (white square) to move it, drag
 // a small dot on a plate to add a corner there (or double-click the plate), right-click a corner to take it away.
 // Click a plate to set its thickness and slope. Road wheels can be dragged along the hull, added and removed.
-// Seats and modules are dragged in from the palette.
+// Everything else is built by hand from the palette on the left: crew, machine guns, the gun, the engine and
+// modules, wheels (road wheels or car tyres), tracks, springs, a turret, armour plate. Drag an item onto the
+// drawings (or click it to put it somewhere sensible); right-click a thing in the drawings to take it off.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -37,7 +39,7 @@ struct View {
 };
 
 // what the mouse can take hold of
-enum GrabKind { G_NONE, G_CORNER, G_MID, G_WHEEL, G_TRACK, G_GUN, G_SH_TOP, G_SH_W };
+enum GrabKind { G_NONE, G_CORNER, G_MID, G_WHEEL, G_TRACK, G_GUN, G_SH_TOP, G_SH_W, G_ROLLER };
 struct Grab {
     int kind = G_NONE;
     int body = 0, prof = 0, idx = 0; // body 0 hull / 1 turret, prof 0 side outline / 1 cross-section
@@ -62,6 +64,8 @@ struct EdState {
     float zoom = 1;                    // mouse wheel in the 2D views
     float panU[3] = {0, 0, 0}, panV[3] = {0, 0, 0};
     int panView = -1;                  // middle-dragging this view
+    bool focusSel = false;             // bring the Selected tab to the front (a plate or part was just picked)
+    bool msgOk = false;                // the message is news, not a refusal
 };
 EdState E;
 
@@ -74,7 +78,8 @@ void pushUndo(const Design& d) {
     E.undo.push_back(d);
     if (E.undo.size() > 80) E.undo.erase(E.undo.begin());
 }
-void refuse(const char* why) { E.msg = why; E.msgT = 2.5f; }
+void refuse(const std::string& why) { E.msg = why; E.msgT = 3.0f; E.msgOk = false; }
+void inform(const std::string& m) { E.msg = m; E.msgT = 2.5f; E.msgOk = true; }
 void clearSel() { E.selB = -1; E.selPlate = -1; E.selPart = -1; }
 
 ImU32 col32(Color c, float a = 1) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a * a)); }
@@ -191,14 +196,28 @@ bool setEdgeSlope(Design& d, int body, int prof, int idx, float a) {
     return true;
 }
 
+// every wheel at its own place with its own type (from here on they are edited one by one)
 void materializeWheels(Design& d, const HullShape& S) {
-    if ((int)d.wheelX.size() == d.roadWheels) return;
-    std::vector<float> w;
-    Design tmp = d;
-    tmp.wheelX.clear();
-    wheelPositions(tmp, S, w);
-    d.wheelX = w;
+    if ((int)d.wheelX.size() != d.roadWheels) {
+        std::vector<float> w;
+        Design tmp = d;
+        tmp.wheelX.clear();
+        wheelPositions(tmp, S, w);
+        d.wheelX = w;
+    }
+    while (d.wheelT.size() < d.wheelX.size()) d.wheelT.push_back(wheelTypeAt(d, (int)d.wheelT.size()));
+    d.wheelT.resize(d.wheelX.size());
+    d.roadWheels = (int)d.wheelX.size();
 }
+void removeWheel(Design& d, const HullShape& S, int i) {
+    materializeWheels(d, S);
+    if (i < 0 || i >= (int)d.wheelX.size()) return;
+    d.wheelX.erase(d.wheelX.begin() + i);
+    d.wheelT.erase(d.wheelT.begin() + i);
+    d.roadWheels = (int)d.wheelX.size();
+}
+// return roller i of n along the track run
+float rollerX(float xa, float xb, int i, int n) { return xa + (xb - xa) * (n > 1 ? 0.2f + 0.6f * i / (n - 1) : 0.5f); }
 
 void scaleBody(Body& B, int axis, float k, float pivot) {
     if (axis == 0) for (auto& p : B.side) p.u = pivot + (p.u - pivot) * k;
@@ -279,14 +298,23 @@ void buildGrabs(const Design& d, const HullShape& S, std::vector<Grab>& out) {
     if (d.kind == DK_TANK) {
         std::vector<float> wx;
         wheelPositions(d, S, wx);
-        float r = wheelRadius(d.wheelStyle, S.zF);
         for (int i = 0; i < (int)wx.size(); i++) {
+            int t = wheelTypeAt(d, i);
+            float r = wheelRadius(t, S.zF);
             Grab g;
-            g.kind = G_WHEEL; g.idx = i; g.view = VK_SIDE; g.u = wx[i]; g.v = r + 0.05f;
+            g.kind = G_WHEEL; g.idx = i; g.view = VK_SIDE; g.u = wx[i]; g.v = t == WS_TYRE ? r : r + 0.05f;
             out.push_back(g);
         }
+        float xa, xb;
+        trackRun(d, S, xa, xb);
+        if (d.tracks != TR_NONE)
+            for (int i = 0; i < d.rollers; i++) {
+                Grab g;
+                g.kind = G_ROLLER; g.idx = i; g.view = VK_SIDE; g.u = rollerX(xa, xb, i, d.rollers); g.v = S.zF - 0.12f;
+                out.push_back(g);
+            }
         Grab g;
-        g.kind = G_TRACK; g.view = VK_SIDE; g.u = (S.xT + S.xN) * 0.5f; g.v = S.zF;
+        g.kind = G_TRACK; g.view = VK_SIDE; g.u = (xa + xb) * 0.5f; g.v = S.zF;
         out.push_back(g);
     }
     float br[6];
@@ -303,9 +331,10 @@ const char* grabTip(const Grab& g) {
             return g.prof == 0 ? "Corner of the outline: drag to move it, right-click to remove it"
                                : "Corner of the cross-section (both sides move together): drag, right-click to remove";
         case G_MID: return "Drag to add a corner here (bend or step the plate); click to edit the plate";
-        case G_WHEEL: return "Road wheel: drag along the track, right-click to remove it";
-        case G_TRACK: return "Top of the track run: drag up or down";
-        case G_GUN: return "Gun trunnion: drag up or down to raise or lower the gun";
+        case G_WHEEL: return "Wheel: drag along the hull, right-click to take it off.\nDrop another kind of wheel on it to swap it";
+        case G_ROLLER: return "Return roller (holds up the top of the track): right-click to take it off";
+        case G_TRACK: return "Top of the running gear: drag up or down (a higher one takes bigger wheels)";
+        case G_GUN: return "Gun trunnion: drag up or down to raise or lower the gun, right-click to take the gun off";
         case G_SH_TOP: return "Shield top: drag sideways to lean it back, up/down for height";
         case G_SH_W: return "Shield edge: drag for width";
         default: return "";
@@ -320,7 +349,7 @@ bool applyGrab(Design& d, const HullShape& S, Grab& g, float u, float v) {
         case G_WHEEL: {
             materializeWheels(d, S);
             if (g.idx < 0 || g.idx >= (int)d.wheelX.size()) return false;
-            d.wheelX[g.idx] = snapTo(std::clamp(u, S.xT - 0.3f, S.xN + 0.3f), lin);
+            d.wheelX[g.idx] = snapTo(std::clamp(u, S.x0 - 0.6f, S.x1 + 0.6f), lin);
             return true;
         }
         case G_TRACK: d.bp.trackH = snapTo(std::clamp(v, S.zB + 0.15f, std::max(S.zB + 0.2f, S.zR)), lin); return true;
@@ -470,26 +499,55 @@ void drawContext(ImDrawList* dl, const Design& d, const HullShape& S, const View
             for (int s = -1; s <= 1; s += 2) rectUV(dl, V, s * S.trackIn, 0, s * (S.trackIn + S.trackW), S.zF * 0.8f, gear);
         }
     } else {
+        // any wheels in any order, with or without a track around the road wheels
+        float xa, xb;
+        trackRun(d, S, xa, xb);
+        bool tracked = d.tracks != TR_NONE;
+        std::vector<float> wx;
+        wheelPositions(d, S, wx);
+        ImU32 tyreC = IM_COL32(26, 26, 26, 255), hubC = IM_COL32(120, 126, 108, 255);
+        float tyreR = 0;
+        for (size_t i = 0; i < wx.size(); i++) if (wheelTypeAt(d, (int)i) == WS_TYRE) tyreR = std::max(tyreR, wheelRadius(WS_TYRE, S.zF));
         if (V.kind == VK_SIDE) {
-            rectUV(dl, V, S.xT, 0, S.xN, S.zF, gear, 0.35f * V.s);
-            std::vector<float> wx;
-            wheelPositions(d, S, wx);
-            float r = wheelRadius(d.wheelStyle, S.zF);
+            if (tracked) rectUV(dl, V, xa, 0, xb, S.zF, gear, 0.35f * V.s);
+            int inter = 0;
             for (size_t i = 0; i < wx.size(); i++) {
-                bool inner = d.wheelStyle == WS_INTERLEAVED && i % 2 == 1;
+                int t = wheelTypeAt(d, (int)i);
+                float r = wheelRadius(t, S.zF);
+                if (t == WS_TYRE) {
+                    dl->AddCircleFilled(V.S(wx[i], r), r * V.s, tyreC, 24);
+                    dl->AddCircleFilled(V.S(wx[i], r), r * 0.55f * V.s, hubC, 16);
+                    dl->AddCircle(V.S(wx[i], r), r * V.s, gearL, 24, 1.5f);
+                    continue;
+                }
+                bool inner = t == WS_INTERLEAVED && inter++ % 2 == 1;
+                if (!tracked) dl->AddCircleFilled(V.S(wx[i], r + 0.05f), r * V.s, gear, 18);
                 dl->AddCircle(V.S(wx[i], r + 0.05f), r * V.s, inner ? IM_COL32(90, 90, 84, 255) : gearL, 18, 1.5f);
             }
-            for (int i = 0; i < d.rollers; i++) {
-                float x = S.xT + (S.xN - S.xT) * (d.rollers > 1 ? 0.2f + 0.6f * i / (d.rollers - 1) : 0.5f);
-                dl->AddCircleFilled(V.S(x, S.zF - 0.12f), 0.07f * V.s, gearL, 10);
+            if (tracked)
+                for (int i = 0; i < d.rollers; i++) dl->AddCircleFilled(V.S(rollerX(xa, xb, i, d.rollers), S.zF - 0.12f), 0.07f * V.s, gearL, 10);
+            // the top of the running gear (drag the diamond)
+            dl->AddLine(V.S(xa + 0.2f, S.zF), V.S(xb - 0.2f, S.zF), tracked ? IM_COL32(140, 140, 130, 255) : IM_COL32(110, 110, 100, 150), 1.5f);
+            if (wx.empty()) {
+                const char* t = tracked ? "drag road wheels here" : "no wheels yet: drag wheels or tyres here";
+                dl->AddText(V.S(S.xT + 0.1f, S.zB * 0.6f + 0.1f), IM_COL32(200, 190, 140, 220), t);
             }
-            // the track top (drag the diamond)
-            dl->AddLine(V.S(S.xT + 0.2f, S.zF), V.S(S.xN - 0.2f, S.zF), IM_COL32(140, 140, 130, 255), 1.5f);
         } else if (V.kind == VK_TOP) {
-            for (int s = -1; s <= 1; s += 2)
-                rectUV(dl, V, S.xT, s * S.trackIn, S.xN, s * (S.trackIn + S.trackW), gear);
+            for (int s = -1; s <= 1; s += 2) {
+                if (tracked) rectUV(dl, V, xa, s * S.trackIn, xb, s * (S.trackIn + S.trackW), gear);
+                for (size_t i = 0; i < wx.size(); i++) {
+                    int t = wheelTypeAt(d, (int)i);
+                    if (tracked && t != WS_TYRE) continue;
+                    float r = wheelRadius(t, S.zF);
+                    rectUV(dl, V, wx[i] - r, s * (S.trackIn + 0.02f), wx[i] + r, s * (S.trackIn + S.trackW), t == WS_TYRE ? tyreC : gear, 0.05f * V.s);
+                }
+            }
         } else {
-            for (int s = -1; s <= 1; s += 2) rectUV(dl, V, s * S.trackIn, 0, s * (S.trackIn + S.trackW), S.zF, gear);
+            for (int s = -1; s <= 1; s += 2) {
+                if (tracked) rectUV(dl, V, s * S.trackIn, 0, s * (S.trackIn + S.trackW), S.zF, gear);
+                if (tyreR > 0) rectUV(dl, V, s * (S.trackIn + 0.02f), 0, s * (S.trackIn + S.trackW), 2 * tyreR, tyreC, 0.05f * V.s);
+                else if (!tracked && !wx.empty()) rectUV(dl, V, s * (S.trackIn + 0.02f), 0, s * (S.trackIn + S.trackW), S.zF * 0.8f, gear);
+            }
         }
     }
     // the gun: breech (inside) and barrel
@@ -545,6 +603,383 @@ std::string edgeLabel(float t, float slope) {
     if (slope < 1.5f || slope > 88.5f) snprintf(buf, sizeof buf, "%d", (int)std::lround(t));
     else snprintf(buf, sizeof buf, "%d/%d%s", (int)std::lround(t), (int)std::lround(slope), DEG);
     return buf;
+}
+
+// ---------------------------------------------------------------- palette items
+struct DItem { int cat = 0, id = 0; };
+const char* WHEEL_NAMES[WHEEL_TYPES] = {"Small road wheels (bogies)", "Big Christie wheel", "Road wheel", "Interleaved road wheel", "Rubber tyre (car wheel)"};
+const char* WHEEL_TIPS[WHEEL_TYPES] = {
+    "Small road wheels, best in pairs on leaf-spring bogies (Panzer II, T-26). Cheap, carry little each.",
+    "Big Christie wheel: tall and heavy, carries a lot and hides much of the lower hull. Can run without return rollers.",
+    "Plain medium road wheel, for torsion bars or anything else.",
+    "Interleaved road wheels overlap each other: they cover the lower side twice over, but weigh more.",
+    "A rubber tyre: drive without tracks like a car or an armoured car, or put a pair in front of a track for a half-track.\n"
+    "Wheels roll faster than tracks, but they sink into soft ground under a heavy vehicle, and a shot-off tyre slows it."};
+const int CARR_COUNT = 4;
+const char* CARR_NAMES[CARR_COUNT] = {"2-wheel carriage", "4-wheel carriage", "Split trail", "Single trail"};
+const int ARMOUR_CHIPS[] = {5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150};
+const int SHIELD_CHIPS[] = {0, 3, 5, 8, 10, 12, 15, 20};
+
+std::string itemLabel(const Design& d, Faction f, DItem it) {
+    char buf[96];
+    switch (it.cat) {
+        case IC_PART:
+            if (it.id == PA_MG) return f == F_GERMANY ? "MG 34 machine gun" : "DT machine gun";
+            return partName(it.id, d.kind);
+        case IC_ENGINE: return ENGINES[std::clamp(it.id, 0, ENGINE_COUNT - 1)].name;
+        case IC_GUN: return it.id == 0 ? std::string("No main gun") : std::string(gunName(it.id, f));
+        case IC_TURRET: return it.id == TB_NONE ? "No turret" : (it.id == TB_CAST ? "Cast turret" : "Welded turret");
+        case IC_ROOF: return it.id == 0 ? "Open top (no roof)" : "Roof plate";
+        case IC_WHEEL: return WHEEL_NAMES[std::clamp(it.id, 0, WHEEL_TYPES - 1)];
+        case IC_TRACK: {
+            static const char* n[4] = {"Narrow tracks", "Standard tracks", "Wide tracks", "No tracks (wheels)"};
+            return n[std::clamp(it.id, 0, 3)];
+        }
+        case IC_SUSP: return suspName(it.id);
+        case IC_ROLLER: return "Return roller";
+        case IC_ARMOUR: snprintf(buf, sizeof buf, "%d mm", it.id); return buf;
+        case IC_CARRIAGE: return CARR_NAMES[std::clamp(it.id, 0, CARR_COUNT - 1)];
+        default: return "?";
+    }
+}
+std::string itemTip(const Design& d, DItem it) {
+    switch (it.cat) {
+        case IC_PART:
+            if (d.kind == DK_ATGUN) return "Crew member: stands around the gun. Behind the shield he is safe from frontal fire.";
+            if (it.id == PA_MG)
+                return std::string(PARTS[PA_MG].desc) + "\n\nDrop it ON a crewman to mount it for him (beside the breech for the gunner),\n"
+                       "or anywhere and put a crewman next to it yourself.";
+            return PARTS[it.id].desc;
+        case IC_ENGINE: {
+            const EngineOpt& e = ENGINES[std::clamp(it.id, 0, ENGINE_COUNT - 1)];
+            char buf[200];
+            snprintf(buf, sizeof buf, "%d hp, %.1f t, %.1f x %.1f x %.1f m.\nReplaces the engine there is (one engine per vehicle).", (int)e.hp, e.mass, e.sx, e.sy, e.sz);
+            return buf;
+        }
+        case IC_GUN: {
+            if (it.id == 0) return "Take the main gun off: a machine-gun carrier or a transport.";
+            char buf[200];
+            snprintf(buf, sizeof buf, "Penetration %d mm, damage %d, HE %d.\nNeeds a turret ring of %.2f m (or no turret: a casemate or open mount).\n"
+                     "The gunner fires it; a loader speeds it up.", (int)WEAPONS[gunWeapon(it.id)].pen, (int)WEAPONS[gunWeapon(it.id)].dmgHard,
+                     (int)WEAPONS[gunWeapon(it.id)].dmgSoft, ringNeeded(it.id));
+            return buf;
+        }
+        case IC_TURRET:
+            if (it.id == TB_NONE) return "Take the turret off: the gun sits in the hull front (a casemate) and the hull turns to aim.";
+            return it.id == TB_CAST ? "A cast turret: rounded, any shape at no extra cost; cast steel counts as 92%." :
+                                      "A welded turret of flat plates. Drop it where its ring should be along the hull.";
+        case IC_ROOF: return it.id == 0 ? "No roof over the hull: light, and the crew see more, but open to shell splinters and grenades." : "Close the hull roof again.";
+        case IC_WHEEL: return WHEEL_TIPS[std::clamp(it.id, 0, WHEEL_TYPES - 1)];
+        case IC_TRACK:
+            if (it.id == TR_NONE) return "Take the tracks off: the wheels drive on the ground (fit tyres!).";
+            return "Tracks around the road wheels (tyres stay outside them: a half-track).\nWider tracks sink less but weigh more.";
+        case IC_SUSP: return "The springs of every wheel. Torsion bars ride smoothest, Christie springs carry big wheels, leaf springs are cheap.";
+        case IC_ROLLER: return "A return roller holds up the top of the track (small wheels need them).";
+        case IC_ARMOUR:
+            if (d.kind == DK_ATGUN) return "The gun shield's thickness (at most 20 mm).";
+            return "Armour plate. Drop it on a plate (the coloured lines) to make that plate this thick,\n"
+                   "or inside the hull or turret to make all of its plates this thick.";
+        case IC_CARRIAGE: return "The gun carriage: 4 wheels tow better, a split trail lets the gun traverse further.";
+        default: return "";
+    }
+}
+const char* itemLocked(const Tech& t, DItem it) {
+    if (it.cat == IC_ENGINE && ENGINES[std::clamp(it.id, 0, ENGINE_COUNT - 1)].tech == 1 && !t.medium) return "needs the medium chassis research";
+    if (it.cat == IC_ENGINE && ENGINES[std::clamp(it.id, 0, ENGINE_COUNT - 1)].tech == 2 && !t.heavy) return "needs the heavy chassis research";
+    if (it.cat == IC_GUN && it.id > t.gunTier) return "survive more attacks to unlock it";
+    if (it.cat == IC_TURRET && it.id == TB_CAST && !t.cast) return "needs the cast turret research";
+    if (it.cat == IC_TRACK && it.id == TR_WIDE && !t.wide) return "needs the wide track research";
+    if (it.cat == IC_SUSP && it.id == SU_TORSION && !t.torsion) return "needs the torsion bar research";
+    return nullptr;
+}
+
+float segDistM(float pu, float pv, float au, float av, float bu, float bv) {
+    float du = bu - au, dv = bv - av, l2 = du * du + dv * dv;
+    float t = l2 > 0 ? std::clamp(((pu - au) * du + (pv - av) * dv) / l2, 0.0f, 1.0f) : 0.0f;
+    return std::hypot(au + du * t - pu, av + dv * t - pv);
+}
+// is (u, v) of this view inside the hull (0) or the turret (1)?
+bool insideBodyUV(const HullShape& S, int body, int view, float u, float v) {
+    if (body == 1 && !S.turret) return false;
+    const Body& B = body == 0 ? S.hull : S.tur;
+    float ox = body == 1 ? S.tx : 0.0f, oz = body == 1 ? S.tz0 : 0.0f;
+    if (view == VK_SIDE) return inOutline(B.side, u - ox, v - oz);
+    if (view == VK_FRONT) {
+        float u0, u1, v0, v1;
+        outlineBounds(B.side, u0, u1, v0, v1);
+        return v - oz >= v0 && v - oz <= v1 && std::fabs(u) <= crossHalfW(B.cross, v - oz, 0);
+    }
+    if (body == 1) return u >= S.tx0 && u <= S.tx1 && std::fabs(v) <= S.tw;
+    return u >= S.x0 && u <= S.x1 && std::fabs(v) <= S.W * 0.5f;
+}
+// the plate nearest (u, v) in this view, within reach metres
+const Edge* plateNear(const std::vector<Edge>& edges, float u, float v, float reach) {
+    const Edge* best = nullptr;
+    for (auto& e : edges) {
+        float dd = segDistM(u, v, e.u0, e.v0, e.u1, e.v1);
+        if (dd < reach) { reach = dd; best = &e; }
+    }
+    return best;
+}
+
+const PlateGeo* findPlate(const std::vector<PlateGeo>& P, int prof, int idx);
+
+struct DropOut {
+    std::string msg;
+    int selPart = -1;
+    int selB = -1, selP = 0, selI = 0; // in: the plate selected now (a click on an armour chip sets it); out: the one changed
+    bool selShield = false;
+};
+
+int nextWheelX(const Design& d, const HullShape& S, float r, float& x) {
+    std::vector<float> w;
+    wheelPositions(d, S, w);
+    std::vector<float> cand = {S.xN - r - 0.05f, S.xT + r + 0.05f};
+    std::sort(w.begin(), w.end());
+    for (size_t i = 0; i + 1 < w.size(); i++) cand.push_back((w[i] + w[i + 1]) * 0.5f);
+    float best = -1;
+    for (float c : cand) {
+        float m = 1e9f;
+        for (float q : w) m = std::min(m, std::fabs(q - c));
+        if (m > best) { best = m; x = c; }
+    }
+    return (int)w.size();
+}
+
+bool dropItem(Design& d, const Tech& t, Faction f, int view, DItem it, float u, float v, DropOut& o) {
+    const Design before = d;
+    auto fail = [&](const std::string& why) { d = before; o.msg = why; return false; };
+    std::string label = itemLabel(d, f, it);
+    if (const char* lk = itemLocked(t, it)) return fail(label + ": " + lk);
+    HullShape S = hullShape(d);
+    bool at = d.kind == DK_ATGUN, tank = d.kind == DK_TANK;
+    const float FREE = 1e9f;
+    auto snap5 = [](float x) { return std::round(x / 0.05f) * 0.05f; };
+    // a part where it was dropped (the nearest free spot to it)
+    auto placeAt = [&](int type) {
+        Part tmp;
+        tmp.type = type;
+        float b[6];
+        partBox(d, tmp, b);
+        float sz = b[5] - b[4];
+        if (view == VK_SIDE) return autoPlace(d, type, snap5(u), FREE, snap5(v - sz * 0.5f));
+        if (view == VK_FRONT) return autoPlace(d, type, FREE, snap5(u), snap5(v - sz * 0.5f));
+        if (view == VK_TOP) return autoPlace(d, type, snap5(u), snap5(v), FREE);
+        return autoPlace(d, type);
+    };
+    switch (it.cat) {
+        case IC_PART: {
+            int type = it.id;
+            if (at && !(type == PA_GUNNER || type == PA_LOADER || type == PA_COMMANDER || type == PA_PASSENGER))
+                return fail("An AT gun only takes its crew");
+            if (type == PA_MG) {
+                // on a crewman: mounted for him. A click: for the first crewman without one
+                int man = -1;
+                if (view >= 0) {
+                    View V;
+                    V.kind = view;
+                    int hit = pickPart(d, V, u, v);
+                    if (hit >= 0 && isCrew(d.bp.parts[hit].type)) man = hit;
+                } else {
+                    std::vector<int> mi;
+                    std::vector<bool> mn;
+                    mannedMGs(d, mi, mn);
+                    static const int pref[] = {PA_GUNNER, PA_RADIO, PA_COMMANDER, PA_LOADER, PA_DRIVER};
+                    for (int pt : pref) {
+                        for (int i = 0; i < (int)d.bp.parts.size() && man < 0; i++) {
+                            if (d.bp.parts[i].type != pt) continue;
+                            Design tr = d;
+                            if (placeMGNear(tr, i)) {
+                                std::vector<int> mi2;
+                                std::vector<bool> mn2;
+                                mannedMGs(tr, mi2, mn2);
+                                int m0 = 0, m1 = 0;
+                                for (bool b : mn) m0 += b;
+                                for (bool b : mn2) m1 += b;
+                                if (m1 > m0) man = i; // he was free
+                            }
+                        }
+                        if (man >= 0) break;
+                    }
+                }
+                if (man >= 0) {
+                    std::string who = partName(d.bp.parts[man].type, d.kind);
+                    if (!placeMGNear(d, man)) return fail("No room for a machine gun next to the " + who);
+                    o.selPart = (int)d.bp.parts.size() - 1;
+                    o.msg = label + " mounted for the " + who;
+                    return true;
+                }
+                if (!placeAt(PA_MG)) return fail("No room for a machine gun there");
+                o.selPart = (int)d.bp.parts.size() - 1;
+                o.msg = view >= 0 ? "Put a crewman right next to it, or it won't fire" : "No free crewman: put one next to it";
+                return true;
+            }
+            // a crewman dropped on a machine gun takes his place at it
+            if (isCrew(type) && view >= 0) {
+                View V;
+                V.kind = view;
+                int hit = pickPart(d, V, u, v);
+                if (hit >= 0 && d.bp.parts[hit].type == PA_MG) {
+                    float mb[6];
+                    partBox(d, d.bp.parts[hit], mb);
+                    float mx = (mb[0] + mb[1]) * 0.5f, my = (mb[2] + mb[3]) * 0.5f;
+                    const float anchors[5][3] = {{mb[0] - 0.3f, my, mb[4] - 0.5f}, {mx, mb[3] + 0.35f, mb[4] - 0.5f}, {mx, mb[2] - 0.35f, mb[4] - 0.5f},
+                                                 {mb[0] - 0.3f, my, mb[4] - 0.9f}, {mx - 0.4f, my, BP_CLEAR}};
+                    for (auto& an : anchors) {
+                        Design tr = d;
+                        if (!autoPlace(tr, type, an[0], an[1], an[2])) continue;
+                        std::vector<int> mi;
+                        std::vector<bool> mn;
+                        mannedMGs(tr, mi, mn);
+                        bool ok = false;
+                        for (size_t k = 0; k < mi.size(); k++) if (mi[k] == hit) ok = mn[k];
+                        if (!ok) continue;
+                        d = tr;
+                        o.selPart = (int)d.bp.parts.size() - 1;
+                        o.msg = label + " takes the machine gun";
+                        return true;
+                    }
+                }
+            }
+            if (!placeAt(type)) { o.selPart = (int)d.bp.parts.size() - 1; o.msg = "No free spot there: it sits where you dropped it (move it or make room)"; return true; }
+            o.selPart = (int)d.bp.parts.size() - 1;
+            return true;
+        }
+        case IC_ENGINE: {
+            if (at) return fail("An AT gun has no engine (a truck tows it)");
+            float nx = FREE, ny = FREE, nz = FREE;
+            for (int i = (int)d.bp.parts.size(); i-- > 0;)
+                if (d.bp.parts[i].type == PA_ENGINE) {
+                    if (view < 0) { nx = d.bp.parts[i].x; ny = d.bp.parts[i].y; nz = d.bp.parts[i].z; }
+                    d.bp.parts.erase(d.bp.parts.begin() + i);
+                }
+            d.engine = it.id;
+            bool ok = view < 0 ? (nx < 1e8f ? autoPlace(d, PA_ENGINE, nx, ny, nz) : autoPlace(d, PA_ENGINE)) : placeAt(PA_ENGINE);
+            if (!ok) return fail(label + ": no room for it in this hull (make the hull bigger)");
+            o.selPart = (int)d.bp.parts.size() - 1;
+            o.msg = "Engine: " + label;
+            return true;
+        }
+        case IC_GUN:
+            if (at && it.id == 0) return fail("An AT gun needs its gun");
+            if (at && d.name == gunDesignName(d.gun, f)) d.name = gunDesignName(it.id, f);
+            d.gun = it.id;
+            o.msg = it.id == 0 ? "Main gun taken off" : "Main gun: " + label;
+            return true;
+        case IC_TURRET: {
+            if (!tank) return fail(at ? "An AT gun has a shield, not a turret" : "Half-tracks carry their gun on an open mount");
+            Blueprint& b = d.bp;
+            b.turret = it.id;
+            if (it.id != TB_NONE) {
+                if (b.tur.side.size() < 3 || b.tur.cross.size() < 2) { // a fresh turret from the simple numbers
+                    Blueprint tmp = b;
+                    shapeFromParams(tmp, S.trackW);
+                    b.tur = tmp.tur;
+                }
+                if (view == VK_SIDE || view == VK_TOP) b.tx = snap5(std::clamp(u, S.x0 + 0.3f, S.x1 - 0.3f));
+            }
+            o.msg = it.id == TB_NONE ? "Turret taken off" : label + " fitted (drag it along the hull, the corners shape it)";
+            return true;
+        }
+        case IC_ROOF:
+            if (at) return fail("An AT gun has no hull");
+            d.bp.openTop = it.id == 0;
+            o.msg = it.id == 0 ? "Open top" : "Roof closed";
+            return true;
+        case IC_WHEEL: {
+            if (!tank) return fail(at ? "Drop the 2- or 4-wheel carriage instead" : "A half-track's running gear is fixed");
+            materializeWheels(d, S);
+            float r = wheelRadius(it.id, S.zF), x = 0;
+            if (view == VK_SIDE || view == VK_TOP) x = snap5(u);
+            else nextWheelX(d, S, r, x);
+            // dropped on a wheel: swap it
+            for (int i = 0; i < (int)d.wheelX.size(); i++) {
+                float rw = wheelRadius(wheelTypeAt(d, i), S.zF);
+                if (std::fabs(d.wheelX[i] - x) < std::max(r, rw) * 0.8f && (view == VK_SIDE || view == VK_TOP)) {
+                    d.wheelT[i] = it.id;
+                    o.msg = "Wheel swapped: " + label;
+                    if (it.id != WS_TYRE) d.wheelStyle = it.id;
+                    return true;
+                }
+            }
+            if (d.wheelX.size() >= 16) return fail("At most 16 wheels a side");
+            d.wheelX.push_back(x);
+            d.wheelT.push_back(it.id);
+            d.roadWheels = (int)d.wheelX.size();
+            if (it.id != WS_TYRE) d.wheelStyle = it.id;
+            o.msg = label + " (one each side)";
+            return true;
+        }
+        case IC_TRACK:
+            if (!tank) return fail(at ? "An AT gun runs on its carriage wheels" : "A half-track's running gear is fixed");
+            d.tracks = it.id;
+            if (it.id == TR_NONE) { d.rollers = 0; o.msg = "Tracks taken off: the wheels drive"; }
+            else o.msg = label + " fitted around the road wheels";
+            return true;
+        case IC_SUSP:
+            if (!tank) return fail("No springs to choose here");
+            d.susp = it.id;
+            o.msg = "Suspension: " + label;
+            return true;
+        case IC_ROLLER:
+            if (!tank) return fail("No track here");
+            if (d.tracks == TR_NONE) return fail("A return roller holds up a track: put tracks on first");
+            if (d.rollers >= 6) return fail("At most 6 return rollers a side");
+            d.rollers++;
+            return true;
+        case IC_ARMOUR: {
+            if (at) {
+                d.shield = std::min(it.id, 20);
+                o.selShield = true;
+                o.msg = it.id > 20 ? "A gun shield takes at most 20 mm" : "Shield " + label;
+                return true;
+            }
+            auto setPlate = [&](int body, int prof, int idx) {
+                std::vector<PlateGeo> P;
+                bodyPlates(body == 0 ? d.bp.hull : d.bp.tur, body == 0 && d.bp.openTop, body == 0 ? S.zR : 0.0f, P);
+                const PlateGeo* pg = findPlate(P, prof, idx);
+                bool flat = pg && std::fabs(pg->nz) > 0.97f;
+                auto& pts = ptsOf(d, body, prof);
+                if (idx < 0 || idx >= (int)pts.size()) return;
+                pts[idx].t = (float)(flat ? std::min(it.id, 60) : it.id);
+            };
+            if (view < 0) {
+                if (o.selB < 0) return fail("Drop the plate onto the drawings (or click a plate first)");
+                setPlate(o.selB, o.selP, o.selI);
+                o.msg = bodyPlateName(d.bp, o.selB, o.selP, o.selI, S.zF) + ": " + label;
+                return true;
+            }
+            std::vector<Edge> edges, closing;
+            bodyEdges(d, S, view, edges, closing);
+            if (const Edge* e = plateNear(edges, u, v, 0.15f)) {
+                setPlate(e->body, e->prof, e->idx);
+                o.selB = e->body; o.selP = e->prof; o.selI = e->idx;
+                o.msg = bodyPlateName(d.bp, e->body, e->prof, e->idx, S.zF) + ": " + label;
+                return true;
+            }
+            for (int body = 1; body >= 0; body--) {
+                if (!insideBodyUV(S, body, view, u, v)) continue;
+                std::vector<PlateGeo> P;
+                bodyPlates(body == 0 ? d.bp.hull : d.bp.tur, body == 0 && d.bp.openTop, body == 0 ? S.zR : 0.0f, P);
+                int roofs = 0;
+                for (auto& pg : P) {
+                    setPlate(body, pg.prof, pg.idx);
+                    if (std::fabs(pg.nz) > 0.97f && it.id > 60) roofs++;
+                }
+                o.msg = std::string(body == 1 ? "Turret" : "Hull") + ": every plate " + label + (roofs ? " (roof and floor at most 60 mm)" : "");
+                return true;
+            }
+            return fail("Drop it on a plate, or inside the hull or turret");
+        }
+        case IC_CARRIAGE:
+            if (!at) return fail("That is for an AT gun");
+            if (it.id == 0) d.atWheels = 2;
+            else if (it.id == 1) d.atWheels = 4;
+            else d.splitTrail = it.id == 2;
+            o.msg = label;
+            return true;
+        default: return fail("?");
+    }
 }
 
 // ---------------------------------------------------------------- tables
@@ -667,16 +1102,23 @@ void selectionPanel(App& a, Design& d, const HullShape& S, const DesignStats& s)
         if (ImGui::DragFloat3("##pos", pos, 0.01f, -5, 5, "%.2f m")) { p.x = pos[0]; p.y = pos[1]; p.z = pos[2]; }
         if (ImGui::IsItemActivated()) pushUndo(d);
         ImGui::TextDisabled("x forward   y left   z bottom");
-        if (p.type == PA_ENGINE) {
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##engine", ENGINES[d.engine].name)) {
-                for (int i = 0; i < ENGINE_COUNT; i++) {
-                    bool lk = (ENGINES[i].tech == 1 && !g.tech.medium) || (ENGINES[i].tech == 2 && !g.tech.heavy);
-                    std::string l = std::string(ENGINES[i].name) + (lk ? " (locked)" : "");
-                    if (ImGui::Selectable(l.c_str(), d.engine == i, lk ? ImGuiSelectableFlags_Disabled : 0)) { pushUndo(d); d.engine = i; }
+        if (p.type == PA_ENGINE) ImGui::TextDisabled("%s, %d hp. Drag another engine from the palette to swap it.", ENGINES[d.engine].name, (int)ENGINES[d.engine].hp);
+        if (p.type == PA_MG) {
+            std::vector<int> mi;
+            std::vector<bool> mn;
+            mannedMGs(d, mi, mn);
+            for (size_t k = 0; k < mi.size(); k++)
+                if (mi[k] == E.selPart) {
+                    if (mn[k]) ImGui::TextColored(ImVec4(0.5f, 1, 0.5f, 1), "Manned: a crewman sits right beside it");
+                    else ImGui::TextColored(ImVec4(1, 0.45f, 0.35f, 1), "Nobody can reach it: put a crewman right next to it");
                 }
-                ImGui::EndCombo();
-            }
+        }
+        if (d.kind != DK_ATGUN && isCrew(p.type) && ImGui::Button("Mount a machine gun for him")) {
+            Design before = d;
+            int self = E.selPart;
+            if (placeMGNear(d, self)) { pushUndo(before); E.selPart = (int)d.bp.parts.size() - 1; inform("Machine gun mounted"); }
+            else refuse("No room for a machine gun next to him");
+            return;
         }
         if (ImGui::Button("Find a free spot")) {
             pushUndo(d);
@@ -716,6 +1158,14 @@ void selectionPanel(App& a, Design& d, const HullShape& S, const DesignStats& s)
         (void)s;
         return;
     }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.88f, 0.45f, 1));
+    ImGui::TextWrapped("Armour thickness: click any plate in the drawings (the coloured lines: red thin, green thick) "
+                       "and its thickness slider appears here. Or drag a plate from the palette's Armour section onto it.");
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+    ImGui::TextWrapped("Build it by hand: drag crew, machine guns, the gun, the engine, wheels or tyres, tracks and a turret "
+                       "from the palette onto the drawings. Drop a machine gun on a crewman to mount it for him.");
+    ImGui::Spacing();
     ImGui::TextWrapped("The hull and turret are yours to shape, plate by plate:");
     ImGui::Bullet(); ImGui::TextWrapped("Drag a white corner to move it. Plates can't cross each other.");
     ImGui::Bullet(); ImGui::TextWrapped("Drag a small dot in the middle of a plate (or double-click the plate) to add a corner: "
@@ -724,9 +1174,9 @@ void selectionPanel(App& a, Design& d, const HullShape& S, const DesignStats& s)
     ImGui::Bullet(); ImGui::TextWrapped("SIDE view: the outline (front, rear, roof, floor plates). FRONT view: the cross-section "
                                          "(side plates, sponsons over the tracks), mirrored left and right.");
     ImGui::Bullet(); ImGui::TextWrapped("Click a plate to set its thickness and slope.");
-    ImGui::Bullet(); ImGui::TextWrapped("Road wheels (circles): drag along the hull, right-click to remove; the Vehicle tab adds them "
-                                         "and picks their type. The diamond sets the track height, the round knob the gun height.");
-    ImGui::Bullet(); ImGui::TextWrapped("Drag seats and modules from the palette; right-click a part to remove it. Ctrl+Z undoes.");
+    ImGui::Bullet(); ImGui::TextWrapped("Wheels: drag along the hull. The diamond sets the height of the running gear, the round knob "
+                                         "the gun height.");
+    ImGui::Bullet(); ImGui::TextWrapped("Right-click a part, a wheel, a return roller, the gun breech or the turret to take it off. Ctrl+Z undoes.");
     ImGui::Spacing();
     ImGui::TextWrapped("Upright and flat plates are the cheapest to make; every sloped plate needs bevelled edges and "
                        "angled welds, and every extra facet more welding. A cast turret can take any shape at no extra cost.");
@@ -734,125 +1184,65 @@ void selectionPanel(App& a, Design& d, const HullShape& S, const DesignStats& s)
 
 void vehiclePanel(App& a, Design& d, const HullShape& S) {
     Game& g = a.g;
-    ImGui::PushItemWidth(-130);
-    int minGun = d.kind == DK_ATGUN ? 1 : 0;
-    if (ImGui::BeginCombo("Main gun", gunName(d.gun, g.faction))) {
-        for (int i = minGun; i <= 5; i++) {
-            bool lk = i > g.tech.gunTier;
-            std::string l = gunName(i, g.faction);
-            if (i > 0) {
-                char buf[64];
-                snprintf(buf, sizeof buf, "  [pen %d mm, ring %.2f m]", (int)WEAPONS[gunWeapon(i)].pen, ringNeeded(i));
-                l += buf;
-            }
-            if (lk) l += " (locked)";
-            if (ImGui::Selectable(l.c_str(), d.gun == i, lk ? ImGuiSelectableFlags_Disabled : 0)) {
-                pushUndo(d);
-                if (d.kind == DK_ATGUN && d.name == gunDesignName(d.gun, g.faction)) d.name = gunDesignName(i, g.faction);
-                d.gun = i;
-            }
-        }
-        ImGui::EndCombo();
-    }
     auto undoOnEdit = [&]() { if (ImGui::IsItemActivated()) pushUndo(d); };
+    ImGui::TextDisabled("Everything fitted comes from the palette on the left:");
+    ImGui::TextDisabled("drag it onto the drawings, right-click it there to take it off.");
+    ImGui::PushItemWidth(-130);
     if (d.kind == DK_ATGUN) {
+        ImGui::SeparatorText("Fitted");
+        ImGui::Text("Gun: %s", gunName(d.gun, g.faction));
+        ImGui::Text("Carriage: %d wheels, %s trail", d.atWheels, d.splitTrail ? "split" : "single");
         ImGui::SeparatorText("Shield");
         ImGui::SliderInt("Thickness mm", &d.shield, 0, 20); undoOnEdit();
         ImGui::SliderFloat("Lean back", &d.shieldA, 0, 45, "%.0f deg"); undoOnEdit();
         ImGui::SliderFloat("Width", &d.shieldW, 0.6f, 3.0f, "%.2f m"); undoOnEdit();
         ImGui::SliderFloat("Height", &d.shieldH, 0.4f, 1.8f, "%.2f m"); undoOnEdit();
-        ImGui::SeparatorText("Carriage");
-        int wsel = d.atWheels == 4 ? 1 : 0;
-        if (ImGui::RadioButton("2 wheels", wsel == 0)) { pushUndo(d); d.atWheels = 2; }
-        ImGui::SameLine();
-        if (ImGui::RadioButton("4 wheels", wsel == 1)) { pushUndo(d); d.atWheels = 4; }
-        if (ImGui::Checkbox("Split trail (wide traverse)", &d.splitTrail)) pushUndo(d);
         ImGui::PopItemWidth();
         return;
     }
     Blueprint& b = d.bp;
-    if (d.kind == DK_TANK) {
-        if (ImGui::BeginCombo("Turret", turretBPName(b.turret))) {
-            for (int i = 0; i < 3; i++) {
-                bool lk = i == TB_CAST && !g.tech.cast;
-                std::string l = std::string(turretBPName(i)) + (lk ? " (locked)" : "");
-                if (ImGui::Selectable(l.c_str(), b.turret == i, lk ? ImGuiSelectableFlags_Disabled : 0)) {
-                    pushUndo(d);
-                    b.turret = i;
-                    if (i != TB_NONE && b.tur.side.size() < 3) { // a fresh turret from the simple numbers
-                        Blueprint tmp = b;
-                        shapeFromParams(tmp, S.trackW);
-                        b.tur = tmp.tur;
-                    }
-                }
-            }
-            ImGui::EndCombo();
-        }
+    ImGui::SeparatorText("Fitted");
+    ImGui::Text("Main gun: %s", d.gun > 0 ? gunName(d.gun, g.faction) : "none");
+    {
+        std::vector<int> mi;
+        std::vector<bool> mn;
+        mannedMGs(d, mi, mn);
+        int m = 0;
+        for (bool x : mn) m += x;
+        if (!mi.empty()) ImGui::Text("Machine guns: %d (%d manned)", (int)mi.size(), m);
+        else if (d.coaxMG) ImGui::Text("Machine guns: built in (coaxial%s)", S.turret ? "" : " / bow");
+        else ImGui::Text("Machine guns: none");
     }
-    if (ImGui::Checkbox("Open top (no hull roof)", &b.openTop)) pushUndo(d);
-    if (d.kind == DK_TANK && b.turret != TB_NONE)
-        if (ImGui::Checkbox("Coaxial MG", &d.coaxMG)) pushUndo(d);
-    ImGui::SeparatorText("Power and running gear");
-    if (ImGui::BeginCombo("Engine", ENGINES[std::clamp(d.engine, 0, ENGINE_COUNT - 1)].name)) {
-        for (int i = 0; i < ENGINE_COUNT; i++) {
-            bool lk = (ENGINES[i].tech == 1 && !g.tech.medium) || (ENGINES[i].tech == 2 && !g.tech.heavy);
-            std::string l = std::string(ENGINES[i].name) + (lk ? " (locked)" : "");
-            if (ImGui::Selectable(l.c_str(), d.engine == i, lk ? ImGuiSelectableFlags_Disabled : 0)) { pushUndo(d); d.engine = i; }
-        }
-        ImGui::EndCombo();
-    }
+    ImGui::Text("Turret: %s%s", turretBPName(b.turret), b.openTop ? ", open top" : "");
+    ImGui::Text("Engine: %s", ENGINES[std::clamp(d.engine, 0, ENGINE_COUNT - 1)].name);
     if (d.kind == DK_TANK) {
-        auto combo = [&](const char* label, int& v, int n, const char* (*nameFn)(int), bool (*locked)(const Tech&, int)) {
-            if (ImGui::BeginCombo(label, nameFn(v))) {
-                for (int i = 0; i < n; i++) {
-                    bool lk = locked && locked(g.tech, i);
-                    std::string l = std::string(nameFn(i)) + (lk ? " (locked)" : "");
-                    if (ImGui::Selectable(l.c_str(), v == i, lk ? ImGuiSelectableFlags_Disabled : 0)) { pushUndo(d); v = i; }
-                }
-                ImGui::EndCombo();
-            }
-        };
-        combo("Tracks", d.tracks, 3, trackName, [](const Tech& t, int i) { return i == TR_WIDE && !t.wide; });
-        combo("Suspension", d.susp, 3, suspName, [](const Tech& t, int i) { return i == SU_TORSION && !t.torsion; });
-        static const char* wn[4] = {"Small, in pairs (bogies)", "Large (Christie)", "Medium road wheels", "Interleaved (overlapping)"};
-        if (ImGui::BeginCombo("Road wheels", wn[std::clamp(d.wheelStyle, 0, 3)])) {
-            for (int i = 0; i < 4; i++)
-                if (ImGui::Selectable(wn[i], d.wheelStyle == i)) { pushUndo(d); d.wheelStyle = i; d.wheelX.clear(); }
-            ImGui::EndCombo();
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Any wheels on any springs. Bigger wheels carry more and hide more of the lower hull;\n"
-                              "interleaved wheels cover the side twice over but weigh more.");
-        int n = d.roadWheels;
-        if (ImGui::SliderInt("Wheels per side", &n, 2, 12)) { d.roadWheels = n; d.wheelX.clear(); }
-        undoOnEdit();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("More road wheels share the weight: a smoother ride (faster, steadier aim on the move),\n"
-                              "more of the lower hull hidden behind steel, and a shot-off wheel matters less.\nEach one costs weight and parts.");
-        ImGui::SliderInt("Return rollers", &d.rollers, 0, 6); undoOnEdit();
+        ImGui::Text("%s, %s", trackName(d.tracks), suspName(d.susp));
+        std::vector<float> wx;
+        wheelPositions(d, S, wx);
+        int n[WHEEL_TYPES] = {};
+        for (int i = 0; i < (int)wx.size(); i++) n[wheelTypeAt(d, i)]++;
+        std::string w;
+        for (int t = 0; t < WHEEL_TYPES; t++)
+            if (n[t]) w += (w.empty() ? "" : ", ") + std::to_string(n[t]) + " x " + WHEEL_NAMES[t];
+        ImGui::TextWrapped("Wheels a side: %s", w.empty() ? "none" : w.c_str());
+        if (d.tracks != TR_NONE) ImGui::Text("Return rollers: %d a side", d.rollers);
+        ImGui::SeparatorText("Running gear");
         float th = b.trackH;
-        if (ImGui::SliderFloat("Track height", &th, 0.6f, 1.8f, "%.2f m")) { b.trackH = th; }
+        if (ImGui::SliderFloat("Gear height", &th, 0.6f, 1.8f, "%.2f m")) { b.trackH = th; }
         undoOnEdit();
-        if (ImGui::Button("Space the wheels evenly")) { pushUndo(d); d.wheelX.clear(); }
-        ImGui::SameLine();
-        if (ImGui::Button("+ wheel")) {
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Top of the tracks or wheel arches: the size of the wheels follows it.");
+        ImGui::BeginDisabled(wx.size() < 3);
+        if (ImGui::Button("Space the wheels evenly")) {
             pushUndo(d);
             materializeWheels(d, S);
-            std::vector<float> w = d.wheelX;
-            std::sort(w.begin(), w.end());
-            float x = (S.xT + S.xN) * 0.5f, gap = 0;
-            for (size_t i = 0; i + 1 < w.size(); i++)
-                if (w[i + 1] - w[i] > gap) { gap = w[i + 1] - w[i]; x = (w[i] + w[i + 1]) * 0.5f; }
-            d.wheelX.push_back(x);
-            d.roadWheels = (int)d.wheelX.size();
-        }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(d.roadWheels <= 2);
-        if (ImGui::Button("- wheel")) {
-            pushUndo(d);
-            materializeWheels(d, S);
-            if (!d.wheelX.empty()) d.wheelX.pop_back();
-            d.roadWheels = (int)d.wheelX.size();
+            std::vector<std::pair<float, int>> ws;
+            for (size_t i = 0; i < d.wheelX.size(); i++) ws.push_back({d.wheelX[i], d.wheelT[i]});
+            std::sort(ws.begin(), ws.end());
+            int k = (int)ws.size();
+            for (int i = 0; i < k; i++) {
+                d.wheelX[i] = ws[0].first + (ws[k - 1].first - ws[0].first) * i / (k - 1);
+                d.wheelT[i] = ws[i].second;
+            }
         }
         ImGui::EndDisabled();
     }
@@ -894,28 +1284,7 @@ void vehiclePanel(App& a, Design& d, const HullShape& S) {
     ImGui::PopItemWidth();
     ImGui::Spacing();
     if (ImGui::Button("Auto-arrange interior")) { pushUndo(d); autoLayout(d); E.selPart = -1; }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Re-place every seat and module in a sensible spot (keeps the same parts).");
-    ImGui::SameLine();
-    if (ImGui::BeginCombo("##preset", "Start from...", ImGuiComboFlags_NoArrowButton)) {
-        const char* pn[] = {"Light tank", "Medium tank", "Casemate tank destroyer", "Heavy tank"};
-        const int pi[] = {1, 3, 4, 5};
-        for (int k = 0; k < 4; k++)
-            if (d.kind == DK_TANK && ImGui::Selectable(pn[k])) {
-                pushUndo(d);
-                std::string keep = d.name;
-                d = presetDesign(pi[k], g.faction);
-                d.name = keep;
-                clearSel();
-            }
-        if (d.kind == DK_HALFTRACK && ImGui::Selectable("Armoured half-track")) {
-            pushUndo(d);
-            std::string keep = d.name;
-            d = presetDesign(2, g.faction);
-            d.name = keep;
-            clearSel();
-        }
-        ImGui::EndCombo();
-    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Re-place every seat and module in a sensible spot (keeps the same parts; machine guns go back beside a crewman).");
 }
 
 void statsPanel(App& a, const Design& d, const DesignStats& s) {
@@ -991,6 +1360,7 @@ void armourPanel(App& a, Design& d, const HullShape& S, const DesignStats& s) {
                 std::string l = names[k] + "##" + std::to_string(body) + "_" + std::to_string(pg.prof) + "_" + std::to_string(pg.idx);
                 if (ImGui::Selectable(l.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns)) {
                     E.selB = body; E.selP = pg.prof; E.selI = pg.idx; E.selPart = -1;
+                    E.focusSel = true;
                 }
                 ImGui::TableNextColumn();
                 ImGui::Text("%d", (int)std::lround(pg.t));
@@ -1076,11 +1446,139 @@ void costLine(Game& g, const DesignStats& s, float right) {
     }
 }
 
+// a drop or a click on a palette item: the design changes, or the reason it can't
+void applyItem(App& a, Design& d, DItem it, int view, float u, float v) {
+    Game& g = a.g;
+    DropOut o;
+    o.selB = E.selB; o.selP = E.selP; o.selI = E.selI;
+    Design before = d;
+    if (!dropItem(d, g.tech, g.faction, view, it, u, v, o)) { refuse(o.msg); return; }
+    pushUndo(before);
+    if (o.selPart >= 0) { E.selPart = o.selPart; E.selB = -1; E.selPlate = -1; E.focusSel = true; }
+    if (it.cat == IC_ARMOUR && o.selB >= 0) { E.selB = o.selB; E.selP = o.selP; E.selI = o.selI; E.selPart = -1; E.focusSel = true; }
+    if (o.selShield) { E.selPlate = PL_TF; E.selPart = -1; E.focusSel = true; }
+    if (it.cat == IC_TURRET || it.cat == IC_WHEEL) E.selB = -1;
+    if (!o.msg.empty()) inform(o.msg);
+}
+
+// one palette entry: a swatch and a name. Drag it onto the drawings, or click it to put it somewhere sensible
+void paletteItem(App& a, Design& d, DItem it, ImU32 swatch, float width, int count = -1, bool fitted = false) {
+    Game& g = a.g;
+    const char* lk = itemLocked(g.tech, it);
+    std::string label = itemLabel(d, g.faction, it);
+    ImGui::PushID(it.cat * 1000 + it.id);
+    ImVec2 c = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetFrameHeight();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(c, ImVec2(c.x + ui(7), c.y + h), swatch, 2);
+    if (it.cat == IC_WHEEL) { // a little wheel
+        float r = h * 0.32f;
+        ImVec2 m(c.x + ui(3.5f), c.y + h * 0.5f);
+        dl->AddCircleFilled(m, r, it.id == WS_TYRE ? IM_COL32(20, 20, 20, 255) : IM_COL32(90, 90, 84, 255), 12);
+        dl->AddCircleFilled(m, r * 0.45f, IM_COL32(150, 150, 140, 255), 8);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(c.x + ui(10), c.y));
+    if (fitted) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.26f, 0.42f, 0.26f, 1));
+    ImGui::BeginDisabled(lk != nullptr);
+    bool click = ImGui::Button(label.c_str(), ImVec2(width, 0));
+    ImGui::EndDisabled();
+    if (fitted) ImGui::PopStyleColor();
+    if (!lk && ImGui::BeginDragDropSource()) {
+        ImGui::SetDragDropPayload("IA_ITEM", &it, sizeof it);
+        ImGui::Text("%s", label.c_str());
+        ImGui::EndDragDropSource();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !ImGui::GetDragDropPayload()) {
+        std::string tip = itemTip(d, it);
+        if (lk) tip += std::string("\n\nLocked: ") + lk;
+        else tip += fitted ? "\n\n(fitted now)" : "\n\nDrag it onto the drawings, or click to put it somewhere sensible.";
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+    if (count >= 0) { ImGui::SameLine(); ImGui::TextDisabled("%d", count); }
+    ImGui::PopID();
+    if (click && !lk) applyItem(a, d, it, -1, 0, 0);
+}
+
+void palette(App& a, Design& d) {
+    Game& g = a.g;
+    float wFull = -ui(22), wHalf = (ImGui::GetContentRegionAvail().x - ui(26)) * 0.5f;
+    auto count = [&](int t) { int n = 0; for (auto& p : d.bp.parts) n += p.type == t; return n; };
+    auto partItem = [&](int t) { paletteItem(a, d, DItem{IC_PART, t}, col32(PARTS[t].col), wFull, count(t)); };
+    bool at = d.kind == DK_ATGUN, tank = d.kind == DK_TANK;
+    ImGuiTreeNodeFlags open = ImGuiTreeNodeFlags_DefaultOpen;
+    if (ImGui::CollapsingHeader("Crew", open)) {
+        if (at) for (int t : {PA_GUNNER, PA_LOADER, PA_COMMANDER, PA_PASSENGER}) partItem(t);
+        else for (int t : {PA_DRIVER, PA_GUNNER, PA_LOADER, PA_COMMANDER, PA_RADIO, PA_PASSENGER}) partItem(t);
+    }
+    if (ImGui::CollapsingHeader(at ? "Gun" : "Weapons", open)) {
+        if (!at) partItem(PA_MG);
+        for (int i = at ? 1 : 0; i <= 5; i++)
+            paletteItem(a, d, DItem{IC_GUN, i}, i == 0 ? IM_COL32(90, 90, 90, 255) : IM_COL32(150, 155, 165, 255), wFull, -1, d.gun == i);
+    }
+    if (at) {
+        if (ImGui::CollapsingHeader("Shield plate", open)) {
+            int n = 0;
+            for (int mm : SHIELD_CHIPS) {
+                if (n++ % 4) ImGui::SameLine();
+                paletteItem(a, d, DItem{IC_ARMOUR, mm}, plateCol((float)mm * 4), ui(34), -1, d.shield == mm);
+            }
+        }
+        if (ImGui::CollapsingHeader("Carriage", open))
+            for (int i = 0; i < CARR_COUNT; i++) {
+                bool fit = i == 0 ? d.atWheels == 2 : (i == 1 ? d.atWheels == 4 : (i == 2) == d.splitTrail);
+                paletteItem(a, d, DItem{IC_CARRIAGE, i}, IM_COL32(70, 70, 66, 255), wFull, -1, fit);
+            }
+        return;
+    }
+    if (ImGui::CollapsingHeader("Engine and modules", open)) {
+        for (int i = 0; i < ENGINE_COUNT; i++)
+            paletteItem(a, d, DItem{IC_ENGINE, i}, col32(PARTS[PA_ENGINE].col), wFull, -1, d.engine == i && count(PA_ENGINE) > 0);
+        for (int t : {PA_TRANSMISSION, PA_FUEL, PA_AMMO, PA_RADIOSET}) partItem(t);
+    }
+    if (tank && ImGui::CollapsingHeader("Wheels and tracks", open)) {
+        std::vector<float> wx;
+        HullShape S = hullShape(d);
+        wheelPositions(d, S, wx);
+        int n[WHEEL_TYPES] = {};
+        for (int i = 0; i < (int)wx.size(); i++) n[wheelTypeAt(d, i)]++;
+        for (int t = 0; t < WHEEL_TYPES; t++) paletteItem(a, d, DItem{IC_WHEEL, t}, IM_COL32(70, 70, 66, 255), wFull, n[t]);
+        for (int t = 0; t <= TR_NONE; t++) paletteItem(a, d, DItem{IC_TRACK, t}, IM_COL32(100, 96, 90, 255), wFull, -1, d.tracks == t);
+        paletteItem(a, d, DItem{IC_ROLLER, 0}, IM_COL32(105, 105, 98, 255), wFull, d.tracks != TR_NONE ? d.rollers : 0);
+        for (int t = 0; t < 3; t++) paletteItem(a, d, DItem{IC_SUSP, t}, IM_COL32(120, 110, 90, 255), wFull, -1, d.susp == t);
+    }
+    if (ImGui::CollapsingHeader("Turret and roof", open)) {
+        if (tank)
+            for (int t : {TB_WELDED, TB_CAST, TB_NONE}) paletteItem(a, d, DItem{IC_TURRET, t}, IM_COL32(110, 120, 95, 255), wFull, -1, d.bp.turret == t);
+        paletteItem(a, d, DItem{IC_ROOF, 0}, IM_COL32(110, 120, 95, 255), wHalf, -1, d.bp.openTop);
+        ImGui::SameLine();
+        paletteItem(a, d, DItem{IC_ROOF, 1}, IM_COL32(110, 120, 95, 255), wHalf - ui(10), -1, !d.bp.openTop);
+    }
+    if (ImGui::CollapsingHeader("Armour plate", open)) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.88f, 0.45f, 1));
+        ImGui::TextWrapped("Drop on a plate: that plate. Inside the hull or turret: all its plates. Or click a plate for its slider.");
+        ImGui::PopStyleColor();
+        int n = 0;
+        for (int mm : ARMOUR_CHIPS) {
+            if (n++ % 4) ImGui::SameLine();
+            paletteItem(a, d, DItem{IC_ARMOUR, mm}, plateCol((float)mm), ui(34));
+        }
+    }
+    (void)g;
+}
+
 } // namespace
+
+bool designerDrop(Design& d, const Tech& t, Faction f, int view, int cat, int id, float u, float v, std::string& msg) {
+    DropOut o;
+    bool ok = dropItem(d, t, f, view, DItem{cat, id}, u, v, o);
+    msg = o.msg;
+    return ok;
+}
 
 std::vector<DesignerProbe> g_designerProbe;
 std::string g_designerMsg;
 int g_designerSel[3] = {-1, 0, 0};
+float g_designerTabs[4][2] = {};
 
 // ---------------------------------------------------------------- the window
 void designWindow(App& a) {
@@ -1092,32 +1590,57 @@ void designWindow(App& a) {
         ImGui::End();
         return;
     }
+    // vehicles and guns, or infantry squads
+    if (ImGui::RadioButton("Vehicles and guns", a.bureauMode == 0)) a.bureauMode = 0;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Infantry squads", a.bureauMode == 1)) a.bureauMode = 1;
+    if (a.bureauMode == 1) {
+        squadEditor(a);
+        ImGui::End();
+        return;
+    }
     if (g.designs.empty()) g.designs.push_back(presetDesign(1, g.faction));
     a.designSel = std::clamp(a.designSel, 0, (int)g.designs.size() - 1);
     if (E.design != a.designSel) { E = EdState{}; E.design = a.designSel; }
     E.msgT -= io.DeltaTime;
 
-    // ---------------- left: designs and the parts palette
-    ImGui::BeginChild("left", ImVec2(ui(205), 0), ImGuiChildFlags_Borders);
+    // ---------------- left: designs and the palette
+    ImGui::BeginChild("left", ImVec2(ui(240), 0), ImGuiChildFlags_Borders);
     ImGui::TextDisabled("Designs");
-    for (int i = 0; i < (int)g.designs.size(); i++) {
-        DesignStats s = computeStats(g.designs[i], g.tech, g.faction);
-        std::string l = g.designs[i].name + "##" + std::to_string(i);
-        ImGui::PushStyleColor(ImGuiCol_Text, s.errors.empty() ? ImVec4(0.9f, 0.95f, 0.9f, 1) : ImVec4(0.75f, 0.55f, 0.5f, 1));
-        if (ImGui::Selectable(l.c_str(), a.designSel == i)) a.designSel = i;
-        ImGui::PopStyleColor();
+    {
+        float rowH = ImGui::GetTextLineHeightWithSpacing();
+        ImGui::BeginChild("dlist", ImVec2(0, std::min(ui(140), rowH * (g.designs.size() + 0.4f))));
+        for (int i = 0; i < (int)g.designs.size(); i++) {
+            DesignStats s = computeStats(g.designs[i], g.tech, g.faction);
+            std::string l = g.designs[i].name + "##" + std::to_string(i);
+            ImGui::PushStyleColor(ImGuiCol_Text, s.errors.empty() ? ImVec4(0.9f, 0.95f, 0.9f, 1) : ImVec4(0.75f, 0.55f, 0.5f, 1));
+            if (ImGui::Selectable(l.c_str(), a.designSel == i)) a.designSel = i;
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndChild();
     }
-    ImGui::Separator();
-    auto add = [&](int preset, const char* name) {
-        Design d = presetDesign(preset, g.faction);
-        d.name = name;
-        g.designs.push_back(d);
+    float bw = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    auto add = [&](Design nd) {
+        std::string base = nd.name;
+        for (int k = 2; k < 100; k++) {
+            bool taken = false;
+            for (auto& o : g.designs) taken = taken || o.name == nd.name;
+            if (!taken) break;
+            nd.name = base + " " + std::to_string(k);
+        }
+        g.designs.push_back(nd);
         a.designSel = (int)g.designs.size() - 1;
     };
-    if (ImGui::Button("+ Tank", ImVec2(-1, 0))) add(1, "New tank");
-    if (ImGui::Button("+ Half-track", ImVec2(-1, 0))) add(2, "New half-track");
-    if (ImGui::Button("+ AT gun", ImVec2(-1, 0))) add(0, "New AT gun");
-    if (ImGui::Button("Duplicate", ImVec2(-1, 0))) {
+    if (ImGui::Button("+ Vehicle", ImVec2(bw, 0))) add(blankDesign(DK_TANK, g.faction));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start from nothing: a plain box hull. Drag on wheels or tracks, an engine, crew, guns...");
+    ImGui::SameLine();
+    if (ImGui::Button("+ AT gun", ImVec2(bw, 0))) add(blankDesign(DK_ATGUN, g.faction));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("A gun on its carriage: drag on the crew.");
+    if (ImGui::Button("+ Example", ImVec2(bw, 0))) add(presetDesign(1, g.faction));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("A copy of an early light tank (%s), built from the same parts, to study or change.",
+                                                  g.faction == F_GERMANY ? "Panzer II" : "T-26");
+    ImGui::SameLine();
+    if (ImGui::Button("Duplicate", ImVec2(bw, 0))) {
         Design d = g.designs[a.designSel];
         d.name += " mod.";
         g.designs.push_back(d);
@@ -1145,33 +1668,10 @@ void designWindow(App& a) {
     }
 
     ImGui::Separator();
-    ImGui::TextDisabled("Parts - drag into a view");
-    for (int t = 0; t < PA_COUNT; t++) {
-        if (d.kind == DK_ATGUN && !(t == PA_GUNNER || t == PA_LOADER || t == PA_COMMANDER || t == PA_PASSENGER)) continue;
-        int count = 0;
-        for (auto& p : d.bp.parts) if (p.type == t) count++;
-        const PartInfo& I = PARTS[t];
-        ImGui::PushID(t);
-        ImVec2 c = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddRectFilled(c, ImVec2(c.x + ui(10), c.y + ImGui::GetFrameHeight()), col32(I.col));
-        ImGui::SetCursorScreenPos(ImVec2(c.x + ui(14), c.y));
-        if (ImGui::Button(partName(t, d.kind), ImVec2(-ui(28), 0))) {
-            pushUndo(d);
-            autoPlace(d, t);
-            E.selPart = (int)d.bp.parts.size() - 1;
-            E.selPlate = E.selB = -1;
-        }
-        if (ImGui::BeginDragDropSource()) {
-            ImGui::SetDragDropPayload("IA_PART", &t, sizeof(int));
-            ImGui::Text("Place: %s", partName(t, d.kind));
-            ImGui::EndDragDropSource();
-        }
-        if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload())
-            ImGui::SetTooltip("%s\n\nClick: put one in a free spot. Drag: place it yourself.", d.kind == DK_ATGUN ? "Crew member" : I.desc);
-        ImGui::SameLine();
-        ImGui::TextDisabled("%d", count);
-        ImGui::PopID();
-    }
+    ImGui::TextDisabled("Palette: drag onto the drawings");
+    ImGui::BeginChild("palette", ImVec2(0, 0));
+    palette(a, d);
+    ImGui::EndChild();
     ImGui::EndChild();
     ImGui::SameLine();
 
@@ -1257,7 +1757,7 @@ void designWindow(App& a) {
     }
     std::vector<int> bad = s.badParts;
     const ImGuiPayload* payload = ImGui::GetDragDropPayload();
-    bool dragPayload = payload && payload->IsDataType("IA_PART");
+    bool dragPayload = payload && payload->IsDataType("IA_ITEM");
     bool changed = false;
     // plate shapes (for thickness and slope labels)
     std::vector<PlateGeo> plates[2];
@@ -1437,7 +1937,7 @@ void designWindow(App& a) {
                 float t = ptsOf(d, hovEdge->body, hovEdge->prof)[hovEdge->idx].t;
                 ImGui::SetTooltip("%s: %s\nClick to edit, double-click to add a corner", nm.c_str(), edgeLabel(t, pg ? pg->slope : 0).c_str());
             } else if (hovShield) ImGui::SetTooltip("Gun shield: %s", atPlateLabel(d).c_str());
-            else if (hovTurret) ImGui::SetTooltip("Drag to move the %s along the hull", S.turret ? "turret" : "gun mount");
+            else if (hovTurret) ImGui::SetTooltip(S.turret ? "Drag to move the turret along the hull, right-click to take it off" : "Drag to move the gun mount along the hull");
         }
         // draw the grabs (over everything)
         for (int i = 0; i < (int)grabs.size(); i++) {
@@ -1499,9 +1999,11 @@ void designWindow(App& a) {
                 } else {
                     E.selB = hovEdge->body; E.selP = hovEdge->prof; E.selI = hovEdge->idx;
                     E.selPart = -1; E.selPlate = -1;
+                    E.focusSel = true;
                 }
             } else if (hovShield) {
                 E.selPlate = PL_TF; E.selPart = -1;
+                E.focusSel = true;
             } else if (hovTurret) {
                 pushUndo(d);
                 E.drag = 3; E.dragView = k; E.grabU = mu - d.bp.tx;
@@ -1515,7 +2017,7 @@ void designWindow(App& a) {
             float best = ui(8);
             for (int i = 0; i < (int)grabs.size(); i++) {
                 const Grab& gb = grabs[i];
-                if (gb.view != k || (gb.kind != G_CORNER && gb.kind != G_WHEEL)) continue;
+                if (gb.view != k || (gb.kind != G_CORNER && gb.kind != G_WHEEL && gb.kind != G_ROLLER && gb.kind != G_GUN)) continue;
                 ImVec2 p = V.S(gb.u, gb.v);
                 float dd = std::max(std::fabs(p.x - mp.x), std::fabs(p.y - mp.y));
                 if (dd < best) { best = dd; gi = i; }
@@ -1523,20 +2025,39 @@ void designWindow(App& a) {
             if (gi >= 0 && grabs[gi].kind == G_CORNER) {
                 Design before = d;
                 if (deleteCorner(d, grabs[gi].body, grabs[gi].prof, grabs[gi].idx)) { pushUndo(before); changed = true; }
-            } else if (gi >= 0) {
-                if (d.roadWheels > 2) {
-                    pushUndo(d);
-                    materializeWheels(d, S);
-                    d.wheelX.erase(d.wheelX.begin() + grabs[gi].idx);
-                    d.roadWheels = (int)d.wheelX.size();
-                    changed = true;
-                } else refuse("At least 2 road wheels a side");
+            } else if (gi >= 0 && grabs[gi].kind == G_WHEEL) {
+                pushUndo(d);
+                removeWheel(d, S, grabs[gi].idx);
+                changed = true;
+            } else if (gi >= 0 && grabs[gi].kind == G_ROLLER) {
+                pushUndo(d);
+                d.rollers = std::max(0, d.rollers - 1);
+                changed = true;
+            } else if (gi >= 0 && grabs[gi].kind == G_GUN && d.kind != DK_ATGUN) {
+                pushUndo(d);
+                d.gun = 0;
+                inform("Main gun taken off");
+                changed = true;
             } else {
                 int pp = pickPart(d, V, mu, mv);
+                float br[6], bu0 = 0, bv0 = 0, bu1 = 0, bv1 = 0;
+                bool onBreech = d.kind != DK_ATGUN && d.gun > 0 && breechBox(d, br);
+                if (onBreech) { partUV(V, br, bu0, bv0, bu1, bv1); onBreech = mu >= bu0 && mu <= bu1 && mv >= bv0 && mv <= bv1; }
                 if (pp >= 0) {
                     pushUndo(d);
                     d.bp.parts.erase(d.bp.parts.begin() + pp);
                     E.selPart = -1;
+                    changed = true;
+                } else if (onBreech) {
+                    pushUndo(d);
+                    d.gun = 0;
+                    inform("Main gun taken off");
+                    changed = true;
+                } else if (d.kind == DK_TANK && insideTurretUV(S, V, mu, mv)) {
+                    pushUndo(d);
+                    d.bp.turret = TB_NONE;
+                    E.selB = -1;
+                    inform("Turret taken off");
                     changed = true;
                 }
             }
@@ -1569,36 +2090,49 @@ void designWindow(App& a) {
             if (E.drag == 1 && E.grab.kind == G_MID) { // clicked, not dragged: pick that plate
                 E.selB = E.grab.body; E.selP = E.grab.prof; E.selI = E.grab.idx;
                 E.selPart = -1; E.selPlate = -1;
+                E.focusSel = true;
             }
+            if (E.drag == 2) E.focusSel = true;
             E.drag = 0; E.dragView = -1; E.grab = Grab{};
         }
         // drop a part from the palette
-        if (dragPayload && hovered) {
-            int t = *(const int*)payload->Data;
-            Part tmp;
-            tmp.type = t;
-            float b[6];
-            partBox(d, tmp, b);
-            float su = (k == VK_FRONT ? b[3] - b[2] : b[1] - b[0]), sv = (k == VK_TOP ? b[3] - b[2] : b[5] - b[4]);
-            ImVec2 g0 = V.S(mu - su * 0.5f, mv + sv * 0.5f), g1 = V.S(mu + su * 0.5f, mv - sv * 0.5f);
-            dl->AddRectFilled(g0, g1, col32(PARTS[t].col, 0.45f), 3);
-            dl->AddRect(g0, g1, IM_COL32(255, 255, 255, 200), 3);
-        }
-        if (ImGui::BeginDragDropTarget()) {
-            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("IA_PART")) {
-                int t = *(const int*)pl->Data;
-                pushUndo(d);
+        if (dragPayload && hovered) { // what the drop would do
+            DItem it = *(const DItem*)payload->Data;
+            std::string hint = itemLabel(d, g.faction, it);
+            if (it.cat == IC_PART || it.cat == IC_ENGINE) {
                 Part tmp;
-                tmp.type = t;
+                tmp.type = it.cat == IC_ENGINE ? PA_ENGINE : it.id;
                 float b[6];
                 partBox(d, tmp, b);
-                float sz = b[5] - b[4];
-                const float FREE = 1e9f;
-                if (k == VK_SIDE) autoPlace(d, t, snapTo(mu, 0.05f), FREE, snapTo(mv - sz * 0.5f, 0.05f));
-                else if (k == VK_FRONT) autoPlace(d, t, FREE, snapTo(mu, 0.05f), snapTo(mv - sz * 0.5f, 0.05f));
-                else autoPlace(d, t, snapTo(mu, 0.05f), snapTo(mv, 0.05f), FREE);
-                E.selPart = (int)d.bp.parts.size() - 1;
-                E.selPlate = E.selB = -1;
+                float su = (k == VK_FRONT ? b[3] - b[2] : b[1] - b[0]), sv = (k == VK_TOP ? b[3] - b[2] : b[5] - b[4]);
+                ImVec2 g0 = V.S(mu - su * 0.5f, mv + sv * 0.5f), g1 = V.S(mu + su * 0.5f, mv - sv * 0.5f);
+                dl->AddRectFilled(g0, g1, col32(PARTS[tmp.type].col, 0.45f), 3);
+                dl->AddRect(g0, g1, IM_COL32(255, 255, 255, 200), 3);
+                int hit = it.cat == IC_PART ? pickPart(d, V, mu, mv) : -1;
+                if (it.id == PA_MG && hit >= 0 && isCrew(d.bp.parts[hit].type)) hint += ": mount it for the " + std::string(partName(d.bp.parts[hit].type, d.kind));
+                if (isCrew(it.id) && hit >= 0 && d.bp.parts[hit].type == PA_MG) hint += ": he mans this machine gun";
+            } else if (it.cat == IC_WHEEL && k != VK_FRONT) {
+                float r = wheelRadius(it.id, S.zF);
+                if (k == VK_SIDE) dl->AddCircle(V.S(mu, it.id == WS_TYRE ? r : r + 0.05f), r * V.s, IM_COL32(255, 255, 255, 220), 24, 2);
+                else for (int sd = -1; sd <= 1; sd += 2) dl->AddRect(V.S(mu - r, sd * S.trackIn), V.S(mu + r, sd * (S.trackIn + S.trackW)), IM_COL32(255, 255, 255, 220), 2, 0, 2);
+                hint += " (one each side)";
+            } else if (it.cat == IC_ARMOUR && d.kind != DK_ATGUN) {
+                if (const Edge* e = plateNear(edges, mu, mv, 0.15f)) {
+                    dl->AddLine(V.S(e->u0, e->v0), V.S(e->u1, e->v1), IM_COL32(255, 255, 255, 255), 6);
+                    dl->AddLine(V.S(e->u0, e->v0), V.S(e->u1, e->v1), plateCol((float)it.id), 3);
+                    hint += " -> " + bodyPlateName(d.bp, e->body, e->prof, e->idx, S.zF);
+                } else if (insideBodyUV(S, 1, k, mu, mv)) hint += " -> every turret plate";
+                else if (insideBodyUV(S, 0, k, mu, mv)) hint += " -> every hull plate";
+                else hint += " (drop it on a plate)";
+            }
+            ImVec2 ts = ImGui::CalcTextSize(hint.c_str());
+            ImVec2 at(mp.x + 16, mp.y + 14);
+            dl->AddRectFilled(ImVec2(at.x - 3, at.y - 2), ImVec2(at.x + ts.x + 3, at.y + ts.y + 2), IM_COL32(20, 24, 28, 220), 3);
+            dl->AddText(at, IM_COL32(255, 235, 160, 255), hint.c_str());
+        }
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("IA_ITEM")) {
+                applyItem(a, d, *(const DItem*)pl->Data, k, mu, mv);
                 changed = true;
             }
             ImGui::EndDragDropTarget();
@@ -1637,7 +2171,7 @@ void designWindow(App& a) {
     ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + 2 * vh + 10));
     if (changed) s = computeStats(d, g.tech, g.faction);
     float right = ImGui::GetContentRegionMax().x;
-    if (E.msgT > 0) ImGui::TextColored(ImVec4(1, 0.75f, 0.35f, 1), "%s", E.msg.c_str());
+    if (E.msgT > 0) ImGui::TextColored(E.msgOk ? ImVec4(0.6f, 0.9f, 1.0f, 1) : ImVec4(1, 0.75f, 0.35f, 1), "%s", E.msg.c_str());
     else if (s.errors.empty()) {
         char full[128];
         snprintf(full, sizeof full, "Ready for production.  %.1f t, %.2f tiles/s, crew %d", s.weight, s.speed, s.crew);
@@ -1663,10 +2197,24 @@ void designWindow(App& a) {
     // ---------------- right: properties
     ImGui::BeginChild("right", ImVec2(0, 0), ImGuiChildFlags_Borders);
     if (ImGui::BeginTabBar("dtabs")) {
-        if (ImGui::BeginTabItem("Selected")) { selectionPanel(a, d, S, s); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem(d.kind == DK_ATGUN ? "Gun" : "Vehicle")) { vehiclePanel(a, d, S); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Stats")) { statsPanel(a, d, s); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Armour")) { armourPanel(a, d, S, s); ImGui::EndTabItem(); }
+        bool focus = E.focusSel;
+        E.focusSel = false;
+        auto tabAt = [](int k) {
+            ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+            g_designerTabs[k][0] = (mn.x + mx.x) * 0.5f; g_designerTabs[k][1] = (mn.y + mx.y) * 0.5f;
+        };
+        bool open = ImGui::BeginTabItem("Selected", nullptr, focus ? ImGuiTabItemFlags_SetSelected : 0);
+        tabAt(0);
+        if (open) { selectionPanel(a, d, S, s); ImGui::EndTabItem(); }
+        open = ImGui::BeginTabItem(d.kind == DK_ATGUN ? "Gun" : "Vehicle");
+        tabAt(1);
+        if (open) { vehiclePanel(a, d, S); ImGui::EndTabItem(); }
+        open = ImGui::BeginTabItem("Stats");
+        tabAt(2);
+        if (open) { statsPanel(a, d, s); ImGui::EndTabItem(); }
+        open = ImGui::BeginTabItem("Armour");
+        tabAt(3);
+        if (open) { armourPanel(a, d, S, s); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
     if (!s.errors.empty()) {
@@ -1675,6 +2223,6 @@ void designWindow(App& a) {
     }
     ImGui::EndChild();
     ImGui::End();
-    g_designerMsg = E.msgT > 0 ? E.msg : std::string();
+    g_designerMsg = E.msgT > 0 && !E.msgOk ? E.msg : std::string();
     g_designerSel[0] = E.selB; g_designerSel[1] = E.selP; g_designerSel[2] = E.selI;
 }

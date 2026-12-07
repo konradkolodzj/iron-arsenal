@@ -56,6 +56,49 @@ Unit& Game::spawnPlayerInfantry(int what) {
     return units.back();
 }
 
+Unit& Game::spawnSquad(const SquadDesign& sd) {
+    Unit& u = spawnPlayerInfantry(0); // its place at the rally point, its pace
+    u.name = sd.name;
+    u.designed = true;
+    u.men = u.maxMen = std::max(1, (int)sd.men.size());
+    u.hp = u.maxHp = u.men * 10.0f;
+    u.size = std::clamp(0.45f + 0.07f * u.men, 0.5f, 1.0f);
+    u.troops.clear();
+    float ca = std::cos(u.facing), sa = std::sin(u.facing);
+    for (int i = 0; i < (int)sd.men.size(); i++) {
+        const SquadMan& m = sd.men[i];
+        Soldier s;
+        s.weapon = m.weapon;
+        s.slot = true; s.sx = m.x; s.sy = m.y;
+        s.x = u.x + m.x * ca - m.y * sa; s.y = u.y + m.x * sa + m.y * ca;
+        s.facing = u.facing;
+        s.phase = hash01(u.id, i) * 6;
+        u.troops.push_back(s);
+    }
+    refreshSquadWeapons(u);
+    return u;
+}
+
+void Game::refreshSquadWeapons(Unit& u) {
+    if (!u.designed || u.troops.empty()) return;
+    int n[4] = {};
+    for (auto& m : u.troops) n[std::clamp(m.weapon, 0, 3)]++;
+    WeaponId list[3] = {W_NONE, W_NONE, W_NONE};
+    int k = 0;
+    for (WeaponId w : {W_ATRIFLE, W_MG, W_RIFLE}) if (n[w] > 0) list[k++] = w;
+    u.w1 = list[0]; u.w2 = list[1]; u.w3 = list[2];
+}
+
+float Game::infScale(const Unit& u, WeaponId w) const {
+    if (u.kind != UK_INF || u.maxMen <= 0) return 1.0f;
+    if (!u.designed) return (float)u.men / u.maxMen;
+    int n = 0;
+    for (auto& m : u.troops) n += m.weapon == w;
+    if (w == W_RIFLE) return n / 5.0f; // a rifle volley is reckoned for five men
+    if (w == W_MG) return (float)n;    // every machine gun fires its own stream
+    return 1.0f;                       // AT rifles fire a shot each
+}
+
 void Game::spawnVehicle(const Design& d, float x, float y) {
     DesignStats s = computeStats(d, tech, faction);
     Unit u;
@@ -78,9 +121,14 @@ void Game::spawnVehicle(const Design& d, float x, float y) {
     u.chassis = s.weight < 14 ? CH_LIGHT : (s.weight < 32 ? CH_MEDIUM : CH_HEAVY);
     u.gunTier = d.gun;
     u.turretType = s.shape.turret ? (s.shape.cast ? TU_MED_CAST : TU_MED_WELDED) : TU_NONE;
-    u.w1 = d.gun > 0 ? gunWeapon(d.gun) : W_MG;
-    u.w2 = (d.gun > 0 && (d.coaxMG || s.bowMG) && d.kind != DK_ATGUN) ? W_MG : W_NONE;
-    u.twinMG = d.gun > 0 && d.coaxMG && s.bowMG;
+    if (d.kind == DK_ATGUN) { u.w1 = gunWeapon(std::max(1, d.gun)); u.w2 = W_NONE; }
+    else {
+        u.w1 = d.gun > 0 ? gunWeapon(d.gun) : (s.mgs > 0 ? W_MG : W_NONE);
+        u.w2 = d.gun > 0 && s.mgs > 0 ? W_MG : W_NONE;
+        u.twinMG = d.gun > 0 && s.mgs >= 2;
+    }
+    u.mgParts = d.kind == DK_ATGUN ? 0 : s.mgParts;
+    u.wheeled = s.wheeled;
     u.men = u.maxMen = s.crew;
     u.reloadK = s.reloadK; u.accK = s.accK; u.scanK = s.scanK;
     u.cover = s.cover;
@@ -173,6 +221,30 @@ void Game::refreshCrew(Unit& u) {
     u.gunOut = !gnr;
     u.reloadK = (!ldr && u.gunTier >= 2) ? 1.7f : 1.0f;
     if (ready) u.reloadK *= 0.85f;
+    if (u.mgParts > 0 && u.team == 0) {
+        // placed machine guns: each one that is intact and has a living crewman within reach fires
+        auto hx = [&](const VPart& p, float x) { return x + (p.turret ? u.shape.tx : 0.0f); };
+        std::vector<bool> busy(u.parts.size(), false);
+        int manned = 0;
+        for (auto& m : u.parts) {
+            if (m.type != PA_MG || m.dead) continue;
+            for (size_t c = 0; c < u.parts.size(); c++) {
+                const VPart& q = u.parts[c];
+                if (busy[c] || q.dead || !isCrew(q.type)) continue;
+                float dx = std::max({hx(m, m.x0) - hx(q, q.x1), hx(q, q.x0) - hx(m, m.x1), 0.0f});
+                float dy = std::max({m.y0 - q.y1, q.y0 - m.y1, 0.0f}), dz = std::max({m.z0 - q.z1, q.z0 - m.z1, 0.0f});
+                if (dx * dx + dy * dy + dz * dz > 0.3f * 0.3f) continue;
+                busy[c] = true;
+                manned++;
+                break;
+            }
+        }
+        if (u.gunTier > 0) { u.w2 = manned > 0 ? W_MG : W_NONE; u.twinMG = manned >= 2; }
+        else {
+            u.gunOut = manned == 0;
+            u.reloadK = manned >= 3 ? 0.45f : (manned == 2 ? 0.6f : 1.0f); // several MGs: a denser stream of fire
+        }
+    }
     u.accK = (set ? 1.08f : 1.0f) * (cmd ? 1.0f : 0.9f);
     u.scanK = !cmd ? 1.6f : ((u.shape.turret && !cmdTurret) ? 1.25f : 1.0f);
 }
@@ -206,7 +278,7 @@ void Game::killUnit(Unit& t, const std::string& why) {
     t.alive = false;
     if (t.kind == UK_INF) {
         int fac = t.team == 0 ? faction : enemyFaction;
-        for (auto& m : t.troops) fallen.push_back({m.x, m.y, m.facing + hash01(t.id, (int)fallen.size()) * 2 - 1, 0, fac, t.w1});
+        for (auto& m : t.troops) fallen.push_back({m.x, m.y, m.facing + hash01(t.id, (int)fallen.size()) * 2 - 1, 0, fac, t.designed && m.weapon ? (WeaponId)m.weapon : t.w1});
         t.troops.clear();
     }
     if (t.kind != UK_INF) wrecks.push_back({t.look, t.x, t.y, t.facing, t.turret, 0});
@@ -260,7 +332,7 @@ static void shellPath(const Unit& t, float ex, float ey, float ez, float dx, flo
 
 void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
     const Weapon& W = WEAPONS[w];
-    float scale = (src.kind == UK_INF && src.maxMen > 0) ? (float)src.men / src.maxMen : 1.0f;
+    float scale = infScale(src, w);
     float dmg = 0;
     if (t.kind == UK_INF || t.kind == UK_ATGUN) {
         dmg = W.dmgSoft * scale * frand(rng, 0.7f, 1.3f);
@@ -361,7 +433,7 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
             }
             Plate pl{hitFace->t, std::acos(std::clamp(cosE, 0.0f, 1.0f)) * 180 / PI_F};
             if (hitFace->low) { // behind the running gear: track links, and maybe a road wheel first
-                pl.t += 8;
+                if (!t.wheeled) pl.t += 8;
                 if (frand(rng, 0, 1) < t.arm.wheelCover) { pl.t += t.arm.wheelArmor; wheelHit = true; }
             }
             ImpactResult r = resolveImpact(W, pl, 0, dist, frand(rng, 0, 1), frand(rng, 0.93f, 1.07f));
@@ -370,12 +442,13 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
                 t.wheelsLost[sd]++;
                 t.speed *= 0.94f;
                 bool loud = w >= W_ATRIFLE;
+                if (t.wheeled) t.speed *= 0.88f; // a car limps on a shot-off tyre
                 if (t.wheels - t.wheelsLost[sd] < (int)std::ceil(t.wheels * 0.6f) && !t.trackOut) {
                     t.trackOut = true;
                     refreshCrew(t);
-                    if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.4f, "Track thrown - immobilised!", Color(1, 0.7f, 0.4f)});
+                    if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.4f, t.wheeled ? "Wheels shot off - immobilised!" : "Track thrown - immobilised!", Color(1, 0.7f, 0.4f)});
                     g_moduleHits[src.team & 1][3]++;
-                } else if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.2f, "Road wheel shot off", Color(1, 0.75f, 0.5f)});
+                } else if (loud) ftexts.push_back({t.x, t.y - 0.3f, 1.2f, t.wheeled ? "Tyre shot off" : "Road wheel shot off", Color(1, 0.75f, 0.5f)});
             }
             faceR = r;
         }
@@ -407,7 +480,7 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
         if (part == 0) p = face == 0 ? t.arm.hf : (face == 1 ? t.arm.hs : t.arm.hr);
         else {
             p = face == 0 ? t.arm.hfl : (face == 1 ? t.arm.hsl : t.arm.hrl);
-            if (face == 1 && t.look.kind == LK_TANK) p.t += 10; // road wheels and track links soak up some of it
+            if (face == 1 && t.look.kind == LK_TANK && !t.wheeled) p.t += 10; // road wheels and track links soak up some of it
         }
     }
     if (p.t <= 0 && !hitFace) p = face == 0 ? t.arm.hf : t.arm.hs; // data without lower plates
@@ -511,6 +584,10 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
                     q.dead = true;
                     say("Radio destroyed");
                     break;
+                case PA_MG:
+                    q.dead = true;
+                    say("Machine gun destroyed");
+                    break;
                 case PA_PASSENGER:
                     if (frand(rng, 0, 1) < kill) { q.dead = true; t.cargo = std::max(0, t.cargo - 1); say("Passengers hit"); }
                     break;
@@ -568,6 +645,11 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
     float ox = u.x, oy = u.y;
     if (u.kind == UK_INF && !u.troops.empty()) { // the shot comes from one of the men (the gunner fires the team weapon)
         int i = (w == W_MG || w == W_ATRIFLE) ? 0 : (int)(hash01(u.id, (int)(time * 13)) * u.troops.size()) % (int)u.troops.size();
+        if (u.designed) { // one of the men who carry it
+            int cand[16], nc = 0;
+            for (int j = 0; j < (int)u.troops.size() && nc < 16; j++) if (u.troops[j].weapon == w) cand[nc++] = j;
+            if (nc > 0) i = cand[(int)(hash01(u.id, (int)(time * 13) + (int)tracers.size()) * nc) % nc];
+        }
         ox = u.troops[i].x; oy = u.troops[i].y;
     }
     float mx = ox + std::cos(u.turret) * ml, my = oy + std::sin(u.turret) * ml;
@@ -585,7 +667,7 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
     if (tgt) damageUnit(*tgt, u, w);
     else {
         Building& b = buildings[bIdx];
-        float scale = (u.kind == UK_INF && u.maxMen > 0) ? (float)u.men / u.maxMen : 1.0f;
+        float scale = infScale(u, w);
         float dmg = (big ? W.dmgHard : W.dmgSoft * 0.6f) * scale;
         b.hp -= dmg;
         if (b.hp <= 0 && b.alive) {
@@ -629,6 +711,7 @@ void Game::updateBattle(float dt) {
         }
         u.rl1 -= dt;
         u.rl2 -= dt;
+        u.rl3 -= dt;
         u.bob += dt;
         float maxRange = std::max(WEAPONS[u.w1].range, WEAPONS[u.w2].range);
 
@@ -791,6 +874,11 @@ void Game::updateBattle(float dt) {
             if (tgt && tgt->kind == UK_VEHICLE && W.pen < tgt->armorS * 0.7f && !tgt->arm.openTop) return; // pointless
             if (!tgt && w == W_MG && u.kind == UK_VEHICLE) return; // don't waste MG on buildings
             fire(u, w, tgt, u.targetB);
+            if (u.designed && w == W_ATRIFLE) { // every AT rifle of the squad fires
+                int n = 0;
+                for (auto& m : u.troops) n += m.weapon == W_ATRIFLE;
+                for (int k = 1; k < n && (!tgt || tgt->alive); k++) fire(u, w, tgt, u.targetB);
+            }
             u.lastFired = time;
             float k = 1;
             if (u.kind != UK_INF) k = &rl == &u.rl1 ? u.reloadK : (u.twinMG ? 0.6f : 1.0f);
@@ -800,6 +888,7 @@ void Game::updateBattle(float dt) {
         if (aligned && !(u.kind == UK_VEHICLE && u.gunOut)) tryFire(u.w1, u.rl1);
         bool secAligned = u.kind == UK_INF || std::fabs(angDiff(u.turret, a)) < 0.3f || u.dk == DK_HALFTRACK;
         if (secAligned) tryFire(u.w2, u.rl2);
+        if (secAligned && u.kind == UK_INF) tryFire(u.w3, u.rl3);
         if (gameOver) return;
     }
 
@@ -836,6 +925,11 @@ void Game::updateBattle(float dt) {
 // ------------------------------------------------------------------ squads as individual men
 // place of man i in his squad's formation (local frame: x forward, y left): a shallow wedge, about a tile apart
 void Game::slotOffset(const Unit& u, int i, float& lx, float& ly) {
+    if (i >= 0 && i < (int)u.troops.size() && u.troops[i].slot) { // where the bureau put him
+        lx = u.troops[i].sx + (hash01(u.id, i * 3 + 1) - 0.5f) * 0.15f;
+        ly = u.troops[i].sy + (hash01(u.id, i * 3) - 0.5f) * 0.15f;
+        return;
+    }
     float sp = u.w1 == W_RIFLE ? 1.0f : 0.75f;
     int k = (i + 1) / 2 * (i % 2 ? 1 : -1); // 0, +1, -1, +2, -2 ...
     ly = k * sp + (hash01(u.id, i * 3) - 0.5f) * 0.3f;
@@ -855,8 +949,13 @@ void Game::updateTroops(float dt) {
         while ((int)u.troops.size() > u.men && !u.troops.empty()) {
             int i = u.troops.size() > 1 ? 1 + (int)(hash01(u.id, u.men * 7 + 1) * (u.troops.size() - 1)) % (int)(u.troops.size() - 1) : 0;
             const Soldier& m = u.troops[i];
-            fallen.push_back({m.x, m.y, m.facing + hash01(u.id, u.men) * 2 - 1, 0, fac, i == 0 ? u.w1 : W_RIFLE});
+            int wpn = u.designed ? (m.weapon ? m.weapon : (int)W_RIFLE) : (i == 0 ? (int)u.w1 : (int)W_RIFLE);
+            if (u.designed && wpn != W_RIFLE) // a rifleman picks up the fallen man's MG or AT rifle
+                for (int j = 0; j < (int)u.troops.size(); j++)
+                    if (j != i && u.troops[j].weapon == W_RIFLE) { u.troops[j].weapon = wpn; wpn = W_RIFLE; break; }
+            fallen.push_back({m.x, m.y, m.facing + hash01(u.id, u.men) * 2 - 1, 0, fac, (WeaponId)wpn});
             u.troops.erase(u.troops.begin() + i);
+            refreshSquadWeapons(u);
         }
         while ((int)u.troops.size() < u.men) {
             Soldier m;
@@ -956,6 +1055,10 @@ bool Game::splitSquad(int ui) {
     n.selected = false;
     n.target = -1;
     if (n.name.find("(2)") == std::string::npos) n.name += " (2)";
+    for (auto& m : u.troops) m.slot = false; // both halves fall into the usual wedge
+    for (auto& m : n.troops) m.slot = false;
+    refreshSquadWeapons(u);
+    refreshSquadWeapons(n);
     units.push_back(n);
     return true;
 }
@@ -983,6 +1086,8 @@ bool Game::mergeSquads(std::vector<int> idx) {
     if (merged) {
         auto p = a.name.find(" (2)");
         if (p != std::string::npos) a.name.erase(p);
+        for (auto& m : a.troops) m.slot = false;
+        refreshSquadWeapons(a);
     }
     return merged;
 }

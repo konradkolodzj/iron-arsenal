@@ -1120,6 +1120,10 @@ static void drawUnit(App& a, Iso& iso, const Unit& u) {
             int weapon = W_RIFLE, pose;
             bool special = i == 0 && (u.w1 == W_MG || u.w1 == W_ATRIFLE);
             if (special) weapon = u.w1;
+            if (u.designed) {
+                weapon = m.weapon ? m.weapon : (int)W_RIFLE;
+                special = weapon == W_MG || weapon == W_ATRIFLE;
+            }
             if (m.moving) pose = SP_WALK;
             else if (u.order == ORD_DIG && atSpot && m.hole && u.dig < 1) pose = SP_DIG;
             else if (atSpot && m.hole && u.dig > 0.6f) pose = engaged || special ? SP_AIM : SP_KNEEL;

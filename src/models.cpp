@@ -208,6 +208,83 @@ static void runningGear(Iso& iso, const Look& L, const Xf& f, float phase, Color
     }
 }
 
+// ------------------------------------------------------------------ running gear built in the bureau
+// every wheel has its own type (road wheels of four kinds, rubber tyres); the track is optional and may cover
+// only the road wheels (a half-track with tyres in front)
+static void bpRunningGear(Iso& iso, const Look& L, const Xf& f, float phase, Color pc, int pt, bool detail, const HullShape& S) {
+    const float T = 1.0f / M_PER_TILE;
+    float tW = S.trackW * T, tH = S.zF * T, halfW = (S.trackIn + S.trackW) * T;
+    float xa = L.trackX0, xb = L.trackX1;
+    if (xb <= xa) { xa = S.xT * T; xb = S.xN * T; }
+    float len = xb - xa, xm = (xa + xb) * 0.5f;
+    Color trackC = M(Color(0.40f, 0.38f, 0.36f));
+    Color steel = M(Color(0.30f, 0.30f, 0.29f));
+    Color rubber = M(Color(0.08f, 0.08f, 0.08f));
+    static const float k[WHEEL_TYPES] = {0.22f, 0.44f, 0.34f, 0.40f, 0.45f};
+    // the track hugs the road wheels: its top just over the tallest one, at most the track run height
+    float rmax = 0;
+    for (int i = 0; i < L.nwx; i++) if (L.wt[i] != WS_TYRE) rmax = std::max(rmax, tH * k[std::clamp(L.wt[i], 0, WHEEL_TYPES - 1)]);
+    float th = std::clamp(rmax * 2 + 0.03f, tH * 0.55f, tH);
+    for (int s = -1; s <= 1; s += 2) {
+        float yo = s * (halfW - tW * 0.5f);
+        float yIn = yo - s * tW * 0.5f, yOut = yo + s * tW * 0.5f;
+        if (L.tracked) {
+            float tp[16] = {xm - 0.42f * len, 0.0f,        xm + 0.42f * len, 0.0f,        xb, 0.42f * th,           xb - 0.03f * len, 0.82f * th,
+                            xm + 0.41f * len, th,          xm - 0.43f * len, th,          xa + 0.01f * len, 0.78f * th, xa, 0.38f * th};
+            trackBand(iso, f, tp, 8, yIn, yOut, phase, trackC);
+            plateY(iso, f, tp, 8, yIn, M(Color(0.12f, 0.12f, 0.12f)));
+        }
+        float wy0 = yIn + s * 0.01f, wy1 = yOut - s * 0.004f, mid = (yIn + yOut) * 0.5f;
+        int inter = 0, bog = 0;
+        for (int i = 0; i < L.nwx; i++) {
+            int t = std::clamp(L.wt[i], 0, WHEEL_TYPES - 1);
+            float r = tH * k[t], x = L.wx[i];
+            if (t != WS_BOGIE) bog = 0;
+            if (t == WS_TYRE) { // rubber tyre on the ground, painted rim and hub
+                iso.cyl(f, {x, wy0, r}, {x, wy1 + s * 0.004f, r}, r, r, detail ? 12 : 8, rubber, TX_RUBBER, true);
+                if (detail) {
+                    float out = s * 0.004f;
+                    discY(iso, f, x, r, wy1 + out * 2, r * 0.6f, 10, pc, pt);
+                    discY(iso, f, x, r, wy1 + out * 3, r * 0.22f, 6, M(Color(0.25f, 0.25f, 0.24f)));
+                }
+                continue;
+            }
+            if (t == WS_INTERLEAVED) {
+                bool outer = inter++ % 2 == 0;
+                roadWheel(iso, f, x, r + 0.012f, outer ? mid : wy0, outer ? wy1 : mid, r, pc, pt, detail && outer);
+            } else roadWheel(iso, f, x, r + 0.012f, wy0, wy1, r, pc, pt, detail);
+            if (t == WS_BOGIE && bog++ % 2 == 0 && i + 1 < L.nwx && L.wt[i + 1] == WS_BOGIE && L.wx[i + 1] - x < r * 3.2f) { // bogie bracket and leaf spring
+                float cx = (x + L.wx[i + 1]) * 0.5f, hl = (L.wx[i + 1] - x) * 0.5f;
+                iso.boxL(f, cx - hl * 1.15f, cx + hl * 1.15f, std::min(yIn, yOut) + 0.004f, std::max(yIn, yOut) - 0.004f, r * 1.4f, r * 1.9f, steel, TX_STEEL);
+            }
+        }
+        if (!L.tracked) continue;
+        if (L.returnRollers) {
+            int nr = std::max(1, L.rollers);
+            for (int i = 0; i < nr; i++) {
+                float x = nr > 1 ? xm + (-0.3f + 0.6f * i / (nr - 1)) * len : xm;
+                iso.cyl(f, {x, wy0, th - 0.032f}, {x, (wy0 + wy1) * 0.5f + s * 0.01f, th - 0.032f}, 0.024f, 0.024f, 6, steel, TX_STEEL);
+            }
+        }
+        float dx = L.frontDrive ? xb - 0.06f * len : xa + 0.06f * len;
+        float ix = L.frontDrive ? xa + 0.06f * len : xb - 0.06f * len;
+        float sr = th * 0.3f;
+        iso.cyl(f, {dx, wy0, 0.6f * th}, {dx, wy1, 0.6f * th}, sr, sr, 10, steel, TX_STEEL);
+        if (detail) discY(iso, f, dx, 0.6f * th, wy1 + s * 0.003f, sr * 0.6f, 8, pc, pt);
+        iso.cyl(f, {ix, wy0, 0.55f * th}, {ix, wy1, 0.55f * th}, sr * 0.85f, sr * 0.85f, 8, steel, TX_STEEL);
+    }
+}
+
+// a machine gun placed in the bureau: receiver, cooling jacket and barrel (x, y, z its centre in frame f)
+static void mgModel(Iso& iso, const Xf& f, float x, float y, float z, bool detail) {
+    const float T = 1.0f / M_PER_TILE;
+    Color gunC = M(Color(0.13f, 0.13f, 0.13f));
+    iso.boxL(f, x - 0.25f * T, x + 0.02f * T, y - 0.04f * T, y + 0.04f * T, z - 0.05f * T, z + 0.05f * T, gunC, TX_STEEL);
+    iso.cyl(f, {x + 0.02f * T, y, z + 0.01f * T}, {x + 0.32f * T, y, z + 0.01f * T}, 0.028f * T, 0.028f * T, 6, gunC, TX_STEEL);
+    iso.rod(f, {x + 0.3f * T, y, z + 0.01f * T}, {x + 0.52f * T, y, z + 0.01f * T}, 0.006f, gunC);
+    if (detail) iso.boxL(f, x - 0.08f * T, x + 0.02f * T, y - 0.02f * T, y + 0.02f * T, z + 0.05f * T, z + 0.09f * T, gunC, TX_STEEL); // sight / feed cover
+}
+
 // ------------------------------------------------------------------ turrets
 struct GunMount { float x, z; }; // barrel origin in the turret frame
 
@@ -380,10 +457,8 @@ static void drawBpVehicle(Iso& iso, const Look& L, const Xf& f, float turretRel,
             float mg[8] = {wx - 0.11f, 2 * r, wx - 0.07f, 2 * r + 0.025f, wx + 0.08f, 2 * r + 0.025f, wx + 0.12f, 2 * r - 0.02f};
             iso.prismY(f, mg, 4, y0 - s * 0.005f, y1 + s * 0.005f, pc, pt, true);
         }
-    } else {
-        runningGear(iso, L, f, phase, pc, pt, detail, S.xT * T, S.xN * T, (S.trackIn + S.trackW) * T, tW, tH, L.wheels, L.wheelStyle,
-                    L.rollers > 0, L.frontDrive, L.nwx > 0 ? L.wx : nullptr, L.nwx, L.rollers);
-    }
+    } else bpRunningGear(iso, L, f, phase, pc, pt, detail, S);
+    (void)tW;
     // ---- hull
     drawTris(iso, f, B.hull, pc, pt);
     if (!B.open.empty()) drawTris(iso, f, B.open, M(Color(0.17f, 0.16f, 0.15f)), TX_PLANKS);
@@ -438,10 +513,13 @@ static void drawBpVehicle(Iso& iso, const Look& L, const Xf& f, float turretRel,
                 iso.cyl(f, {ex + 0.03f, sd * ew, ez * T}, {ex - 0.03f, sd * ew, ez * T - 0.01f}, 0.02f, 0.02f, 6, dark);
         }
     }
+    // ---- machine guns placed in the hull
+    for (int i = 0; i < L.nMG; i++)
+        if (L.mg[i][3] < 0.5f) mgModel(iso, f, L.mg[i][0], L.mg[i][1], L.mg[i][2], detail);
     // ---- gun: open mount, casemate or turret
     float rec = g_fx.recoil;
     if (!S.turret) {
-        if (S.openTop) { // gun on a pedestal above the open compartment
+        if (S.openTop && (L.gun > 0 || L.coax)) { // gun on a pedestal above the open compartment
             float gr = std::clamp(turretRel, -0.7f, 0.7f);
             float top = S.topAt(S.tx) * T;
             Xf gf = f.sub(S.tx * T, 0, top, gr);
@@ -465,9 +543,13 @@ static void drawBpVehicle(Iso& iso, const Look& L, const Xf& f, float turretRel,
     }
     Xf tf = f.sub(S.tx * T, 0, S.tz0 * T, turretRel);
     drawTris(iso, tf, B.tur, pc, pt);
+    for (int i = 0; i < L.nMG; i++)
+        if (L.mg[i][3] >= 0.5f) mgModel(iso, tf, L.mg[i][0], L.mg[i][1], L.mg[i][2], detail);
     float h = S.tH * T, gx = B.gunX, gz = B.gunZ, tw = S.tw * T;
+    bool mainGun = L.gun > 0 || L.coax; // a turret with only placed MGs has no main gun or mantlet
     float mw = std::min(0.32f * tw + 0.03f, tw * 0.7f), mz0 = std::max(0.01f, gz - 0.28f * h), mz1 = std::min(h * 0.95f, gz + 0.28f * h);
-    if (S.cast) iso.dome(tf, gx - 0.01f, 0, mz0, 0.05f, mw, (mz1 - mz0) * 0.9f, 8, pc, pt);
+    if (!mainGun) {}
+    else if (S.cast) iso.dome(tf, gx - 0.01f, 0, mz0, 0.05f, mw, (mz1 - mz0) * 0.9f, 8, pc, pt);
     else iso.boxL(tf, gx - 0.02f, gx + 0.035f, -mw, mw, mz0, mz1, pc, pt);
     if (L.cupola) {
         float top = S.tH - 0.01f, cx = 0.45f * S.tRearAt(top) * T, cy = 0.45f * S.tHalfWAt(top) * T;
@@ -482,8 +564,8 @@ static void drawBpVehicle(Iso& iso, const Look& L, const Xf& f, float turretRel,
         float rx = S.tRearAt(S.tH * 0.45f) * T;
         iso.boxL(tf, rx - 0.09f, rx + 0.005f, -tw * 0.75f, tw * 0.75f, h * 0.15f, h * 0.75f, pc, pt);
     }
-    barrel(iso, tf, gx + 0.035f, 0, gz, L.gun, rec, L.muzzleBrake, pc, pt);
-    if (detail && L.gun > 0) iso.rod(tf, {gx, 0.05f * L.turretS, gz - 0.01f}, {gx + 0.06f, 0.05f * L.turretS, gz - 0.01f}, 0.008f, dark); // coax MG
+    if (mainGun) barrel(iso, tf, gx + 0.035f, 0, gz, L.gun, rec, L.muzzleBrake, pc, pt);
+    if (detail && L.gun > 0 && L.coax) iso.rod(tf, {gx, 0.05f * L.turretS, gz - 0.01f}, {gx + 0.06f, 0.05f * L.turretS, gz - 0.01f}, 0.008f, dark); // coax MG
 }
 
 // ------------------------------------------------------------------ tank
