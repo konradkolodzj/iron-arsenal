@@ -61,11 +61,24 @@ if(NOT EXISTS ${UI_FONT_H} OR ${UI_FONT_TTF} IS_NEWER_THAN ${UI_FONT_H})
 endif()
 target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
 
+# ---- libjuice (MPL-2.0): ICE / UDP hole punching for the direct link between two games ----
+# Plain variables, not cache entries: libjuice's "juice" target is then a static library, and its
+# option(BUILD_SHARED_LIBS ... ON) doesn't put ON into the cache for everything else.
+set(BUILD_SHARED_LIBS OFF)
+set(NO_SERVER ON)  # we only need the client side (STUN), not libjuice's TURN server
+set(NO_TESTS ON)
+FetchContent_Declare(libjuice
+  GIT_REPOSITORY https://github.com/paullouisageneau/libjuice.git
+  GIT_TAG v1.7.6
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(libjuice) # target "juice", static here; links ws2_32 + bcrypt on Windows itself
+unset(BUILD_SHARED_LIBS)
+
 # ---- Game ----
 file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 add_executable(iron_arsenal ${GAME_SOURCES})
 find_package(Threads REQUIRED) # textures are generated on all cores at start-up
-target_link_libraries(iron_arsenal PRIVATE imgui glfw OpenGL::GL Threads::Threads)
+target_link_libraries(iron_arsenal PRIVATE imgui glfw OpenGL::GL Threads::Threads LibJuice::LibJuice)
 target_include_directories(iron_arsenal PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen)
 
 if(MSVC)
