@@ -56,6 +56,8 @@ static LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
 void runAutotest(App& a, GLFWwindow* win, Batch& batch, const char* dir);
 void runPlaytest(App& a, GLFWwindow* win, Batch& batch, const char* dir, Faction f);
 void runDuel(App& a, const char* dir, Faction pf);
+void runMpTest(App& a, GLFWwindow* win, Batch& batch, const char* dir);
+void runMpNet(App& a, GLFWwindow* win, Batch& batch, const char* role, const char* dir);
 void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dir);
 void runUiTour(App& a, GLFWwindow* win, Batch& batch, const char* dir);
 void writePNG(const char* path, int w, int h, const std::vector<uint8_t>& rgbBottomUp);
@@ -133,25 +135,39 @@ static void layBeltTo(App& a, int tx, int ty) {
         int dir;
         if (dx != 0) dir = dx > 0 ? 0 : 2;
         else dir = dy > 0 ? 1 : 3;
-        Building* prev = g.bAt(a.lastBeltX, a.lastBeltY);
-        if (prev && prev->type == a.tool) prev->dir = dir;
+        // the belt laid last turns to follow the drag round a corner (sent even if it is not placed yet:
+        // in a versus game the order that places it may still be on its way)
+        if (a.tool == B_BELT) a.cmd(tileCmd(CMD_ROTATE, a.lastBeltX, a.lastBeltY, B_BELT, dir));
         a.buildDir = dir;
         a.lastBeltX += DX[dir];
         a.lastBeltY += DY[dir];
-        if (g.canPlace(a.tool, a.lastBeltX, a.lastBeltY, dir)) g.place(a.tool, a.lastBeltX, a.lastBeltY, dir);
+        if (g.canPlace(a.tool, a.lastBeltX, a.lastBeltY, dir, nullptr, g.me)) a.cmd(tileCmd(CMD_PLACE, a.lastBeltX, a.lastBeltY, a.tool, dir));
     }
+}
+
+// the player's own units that are selected
+static std::vector<int> selectedOwn(const Game& g, bool infantryOnly) {
+    std::vector<int> v;
+    for (int i = 0; i < (int)g.units.size(); i++) {
+        const Unit& u = g.units[i];
+        if (u.selected && u.alive && u.team == g.me && (!infantryOnly || u.kind == UK_INF)) v.push_back(i);
+    }
+    return v;
 }
 
 void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain) {
     Game& g = a.g;
     px = std::clamp(px, 0.5f, MAP_W - 0.5f);
     py = std::clamp(py, 0.5f, MAP_H - 0.5f);
+    Cmd c = makeCmd(CMD_MOVE, (faced ? 1 : 0) | (plain ? 2 : 0));
+    c.fx = px; c.fy = py; c.fz = ang;
     std::vector<int> inf, sel;
-    for (int i = 0; i < (int)g.units.size(); i++) {
-        const Unit& u = g.units[i];
-        if (!u.selected || u.team != 0 || !u.alive) continue;
-        (u.kind == UK_INF ? inf : sel).push_back(i);
+    for (int i : selectedOwn(g, false)) {
+        c.ids.push_back(g.units[i].id);
+        (g.units[i].kind == UK_INF ? inf : sel).push_back(i);
     }
+    if (c.ids.empty()) return;
+    // the markers show where each unit will go (Game::moveOrder works it out the same way when the order lands);
     // infantry sent right next to cover takes cover there, like in Call to Arms (Ctrl = just move)
     bool cover = false;
     if (!plain && !faced && !inf.empty()) {
@@ -159,57 +175,35 @@ void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain) {
         g.gatherCover(objs);
         for (auto& o : objs) if (std::hypot(o.x - px, o.y - py) < 1.3f) { cover = true; break; }
     }
-    if (cover) {
-        int n = g.orderCover(inf, px, py, 3.5f);
-        a.markers.push_back({px, py, 0, 0, 1});
-        g.ftexts.push_back({px, py, 0.8f, n > 0 ? tr("Take cover") : tr("No cover - prone"), Color(0.6f, 0.85f, 1)});
-    } else sel.insert(sel.end(), inf.begin(), inf.end());
-    if (sel.empty()) return;
-    float cx = 0, cy = 0;
-    for (int i : sel) { cx += g.units[i].x; cy += g.units[i].y; }
-    cx /= sel.size(); cy /= sel.size();
-    float fa = faced ? ang : (std::hypot(px - cx, py - cy) > 0.5f ? std::atan2(py - cy, px - cx) : g.units[sel[0]].facing);
-    std::vector<std::pair<float, float>> dst;
-    g.formation(sel, px, py, fa, dst);
-    for (size_t k = 0; k < sel.size(); k++) {
-        Unit& u = g.units[sel[k]];
-        g.clearOrder(u);
-        u.mx = dst[k].first; u.my = dst[k].second;
-        u.hasMove = true;
-        u.hasPost = false;
-        u.hasFace = faced;
-        u.faceAng = fa;
-        a.markers.push_back({u.mx, u.my, fa, 0, 0});
+    if (cover) a.markers.push_back({px, py, 0, 0, 1});
+    else sel.insert(sel.end(), inf.begin(), inf.end());
+    if (!sel.empty()) {
+        float fa = g.moveFacing(sel, px, py, faced, ang);
+        std::vector<std::pair<float, float>> dst;
+        g.formation(sel, px, py, fa, dst);
+        for (auto& d : dst) a.markers.push_back({d.first, d.second, fa, 0, 0});
     }
-    g.ftexts.push_back({px, py, 0.8f, faced ? tr("Move & face") : tr("Move"), Color(0.6f, 1, 0.6f)});
+    a.cmd(c);
 }
 
 void orderDigSelected(App& a) {
-    Game& g = a.g;
-    int n = 0, inTrench = 0;
-    for (int i = 0; i < (int)g.units.size(); i++) {
-        Unit& u = g.units[i];
-        if (!u.selected || u.team != 0 || u.kind != UK_INF) continue;
-        if (g.orderDig(i)) { n++; a.markers.push_back({u.x, u.y, 0, 0, 2}); }
-        else inTrench++;
+    Cmd c = makeCmd(CMD_DIG);
+    for (int i : selectedOwn(a.g, true)) {
+        const Unit& u = a.g.units[i];
+        c.ids.push_back(u.id);
+        a.markers.push_back({u.x, u.y, 0, 0, 2});
     }
-    if (n) g.notify(n == 1 ? std::string(tr("Digging foxholes.")) : trn(n, "%d squad digging foxholes.", "%d squads digging foxholes."), Color(1, 0.8f, 0.5f));
-    else if (inTrench) g.notify(tr("Already in a trench."), Color(1, 0.6f, 0.4f));
+    if (!c.ids.empty()) a.cmd(c);
 }
 
 void orderCoverSelected(App& a) {
-    Game& g = a.g;
-    int cover = 0, prone = 0;
-    for (int i = 0; i < (int)g.units.size(); i++) {
-        Unit& u = g.units[i];
-        if (!u.selected || u.team != 0 || u.kind != UK_INF) continue;
-        float x = u.x, y = u.y;
-        if (g.takeCover(i)) cover++; else prone++;
-        a.markers.push_back({x, y, 0, 0, 1});
+    Cmd c = makeCmd(CMD_COVER);
+    for (int i : selectedOwn(a.g, true)) {
+        const Unit& u = a.g.units[i];
+        c.ids.push_back(u.id);
+        a.markers.push_back({u.x, u.y, 0, 0, 1});
     }
-    if (cover + prone == 0) return;
-    if (prone && !cover) g.notify(tr("No cover nearby - the men go prone."), Color(0.6f, 0.85f, 1));
-    else g.notify(tr("Taking cover."), Color(0.6f, 0.85f, 1));
+    if (!c.ids.empty()) a.cmd(c);
 }
 
 static void handleInput(App& a, float dt) {
@@ -236,7 +230,7 @@ static void handleInput(App& a, float dt) {
         if (ImGui::IsKeyDown(ImGuiKey_E)) cam.yaw -= 1.6f * dt;
         if (ImGui::IsKeyDown(ImGuiKey_PageUp)) cam.pitch += 0.9f * dt;
         if (ImGui::IsKeyDown(ImGuiKey_PageDown)) cam.pitch -= 0.9f * dt;
-        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) { cam.yaw = 0.7853982f; cam.pitch = 0.72f; }
+        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) { cam.yaw = 0.7853982f + (g.me == 1 ? PI_F : 0.0f); cam.pitch = 0.72f; }
         cam.update();
     }
     if (ms && io.MouseWheel != 0) {
@@ -281,20 +275,26 @@ static void handleInput(App& a, float dt) {
 
     // keys
     if (kb) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-            static int last = 1;
-            if (a.speed == 0) a.speed = last;
-            else { last = a.speed; a.speed = 0; }
+        if (g.versus) { // one speed for both players; either may pause
+            if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) a.cmd(makeCmd(CMD_PAUSE, g.paused ? 0 : 1));
+        } else {
+            if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+                static int last = 1;
+                if (a.speed == 0) a.speed = last;
+                else { last = a.speed; a.speed = 0; }
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_1, false)) a.speed = 1;
+            if (ImGui::IsKeyPressed(ImGuiKey_2, false)) a.speed = 2;
+            if (ImGui::IsKeyPressed(ImGuiKey_3, false)) a.speed = 4;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_1, false)) a.speed = 1;
-        if (ImGui::IsKeyPressed(ImGuiKey_2, false)) a.speed = 2;
-        if (ImGui::IsKeyPressed(ImGuiKey_3, false)) a.speed = 4;
         if (ImGui::IsKeyPressed(ImGuiKey_F1, false)) a.showHelp = !a.showHelp;
         if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
             if (a.tool != B_NONE) a.buildDir = (a.buildDir + 1) % 4;
-            else if (a.selB >= 0 && g.buildings[a.selB].alive &&
-                     (g.buildings[a.selB].type == B_BELT || g.buildings[a.selB].type == B_INSERTER))
-                g.buildings[a.selB].dir = (g.buildings[a.selB].dir + 1) % 4;
+            else if (a.selB >= 0 && g.buildings[a.selB].alive && g.buildings[a.selB].owner == g.me &&
+                     (g.buildings[a.selB].type == B_BELT || g.buildings[a.selB].type == B_INSERTER)) {
+                const Building& b = g.buildings[a.selB];
+                a.cmd(tileCmd(CMD_ROTATE, b.x, b.y, b.type, (b.dir + 1) % 4));
+            }
         }
         if (ImGui::IsKeyPressed(ImGuiKey_X, false)) { a.bulldoze = !a.bulldoze; a.tool = B_NONE; a.rallyMode = false; a.clearMode = false; }
         if (ImGui::IsKeyPressed(ImGuiKey_C, false)) { a.clearMode = !a.clearMode; a.tool = B_NONE; a.rallyMode = false; a.bulldoze = false; }
@@ -305,8 +305,8 @@ static void handleInput(App& a, float dt) {
             a.tool = B_NONE; a.bulldoze = false; a.rallyMode = false; a.clearMode = false; a.selB = -1;
             for (auto& u : g.units) u.selected = false;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && a.selB >= 0 && g.buildings[a.selB].type != B_HQ) {
-            g.demolish(a.selB, true);
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && a.selB >= 0 && g.buildings[a.selB].type != B_HQ && g.buildings[a.selB].owner == g.me) {
+            a.cmd(tileCmd(CMD_DEMOLISH, g.buildings[a.selB].x, g.buildings[a.selB].y));
             a.selB = -1;
         }
     }
@@ -314,27 +314,36 @@ static void handleInput(App& a, float dt) {
     // left mouse
     if (ms && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         a.lmbDown = true;
+        a.dragTileX = a.dragTileY = -1;
         if (a.rallyMode) {
-            if (a.hx >= 0) { g.rallyX = a.hover.x; g.rallyY = a.hover.y; g.notify(tr("Rally point set. New units will gather there.")); }
+            if (a.hx >= 0) {
+                Cmd c = makeCmd(CMD_RALLY);
+                c.fx = a.hover.x; c.fy = a.hover.y;
+                a.cmd(c);
+            }
             a.rallyMode = false;
         } else if (a.tool != B_NONE) {
             if (a.hx >= 0) {
                 std::string why;
                 Building* ex = g.bAt(a.hx, a.hy);
-                if (ex && ex->type == a.tool && (a.tool == B_BELT || a.tool == B_INSERTER)) ex->dir = a.buildDir;
-                else if (g.canPlace(a.tool, a.hx, a.hy, a.buildDir, &why)) g.place(a.tool, a.hx, a.hy, a.buildDir);
-                else g.notify(why, Color(1, 0.6f, 0.4f));
+                if (ex && ex->type == a.tool && ex->owner == g.me && (a.tool == B_BELT || a.tool == B_INSERTER))
+                    a.cmd(tileCmd(CMD_ROTATE, a.hx, a.hy, a.tool, a.buildDir));
+                else if (g.canPlace(a.tool, a.hx, a.hy, a.buildDir, &why, g.me)) a.cmd(tileCmd(CMD_PLACE, a.hx, a.hy, a.tool, a.buildDir));
+                else g.notify(g.me, why, Color(1, 0.6f, 0.4f));
                 a.lastBeltX = a.hx;
                 a.lastBeltY = a.hy;
             }
         } else if (a.bulldoze) {
             int bi = g.at(a.hx, a.hy);
-            if (bi >= 0 && g.buildings[bi].type != B_HQ) g.demolish(bi, true);
+            if (bi >= 0 && g.buildings[bi].type != B_HQ && g.buildings[bi].owner == g.me) {
+                a.cmd(tileCmd(CMD_DEMOLISH, a.hx, a.hy));
+                a.dragTileX = a.hx; a.dragTileY = a.hy;
+            }
         } else if (a.clearMode) {
             int bi = a.hx >= 0 ? g.at(a.hx, a.hy) : -1;
-            if (bi >= 0 && g.buildings[bi].type == B_BELT) {
-                int n = io.KeyShift ? g.clearBeltLine(bi) : g.clearBelt(bi);
-                if (io.KeyShift) g.notify(trf("Line emptied: %d items back to the HQ.", n));
+            if (bi >= 0 && g.buildings[bi].type == B_BELT && g.buildings[bi].owner == g.me) {
+                a.cmd(tileCmd(CMD_CLEARBELT, a.hx, a.hy, io.KeyShift ? 1 : 0));
+                a.dragTileX = a.hx; a.dragTileY = a.hy;
             }
         } else {
             bool shift = io.KeyShift;
@@ -342,7 +351,7 @@ static void handleInput(App& a, float dt) {
             float best = 0.7f;
             for (int i = 0; i < (int)g.units.size(); i++) {
                 Unit& u = g.units[i];
-                if (u.team != 0) continue;
+                if (u.team != g.me) continue;
                 float d = std::hypot(u.x - a.hover.x, u.y - a.hover.y);
                 for (auto& m : u.troops) d = std::min(d, std::hypot(m.x - a.hover.x, m.y - a.hover.y) + 0.15f);
                 if (d < best) { best = d; pick = i; }
@@ -362,14 +371,21 @@ static void handleInput(App& a, float dt) {
         if ((a.tool == B_BELT || a.tool == B_TRENCH) && a.hx >= 0 && a.lastBeltX >= 0 &&
             (a.hx != a.lastBeltX || a.hy != a.lastBeltY))
             layBeltTo(a, a.hx, a.hy);
-        if (a.bulldoze && a.hx >= 0) {
+        bool newTile = a.hx != a.dragTileX || a.hy != a.dragTileY;
+        if (a.bulldoze && a.hx >= 0 && newTile) {
             int bi = g.at(a.hx, a.hy);
-            if (bi >= 0 && (g.buildings[bi].type == B_BELT || g.buildings[bi].type == B_INSERTER || g.buildings[bi].type == B_TRENCH))
-                g.demolish(bi, true);
+            if (bi >= 0 && g.buildings[bi].owner == g.me &&
+                (g.buildings[bi].type == B_BELT || g.buildings[bi].type == B_INSERTER || g.buildings[bi].type == B_TRENCH)) {
+                a.cmd(tileCmd(CMD_DEMOLISH, a.hx, a.hy));
+                a.dragTileX = a.hx; a.dragTileY = a.hy;
+            }
         }
-        if (a.clearMode && a.hx >= 0) {
+        if (a.clearMode && a.hx >= 0 && newTile) {
             int bi = g.at(a.hx, a.hy);
-            if (bi >= 0 && g.buildings[bi].type == B_BELT) g.clearBelt(bi);
+            if (bi >= 0 && g.buildings[bi].type == B_BELT && g.buildings[bi].owner == g.me) {
+                a.cmd(tileCmd(CMD_CLEARBELT, a.hx, a.hy));
+                a.dragTileX = a.hx; a.dragTileY = a.hy;
+            }
         }
     }
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
@@ -381,7 +397,7 @@ static void handleInput(App& a, float dt) {
             float y0 = std::min(a.boxY0, a.my), y1 = std::max(a.boxY0, a.my);
             if (x1 - x0 > 4 || y1 - y0 > 4) {
                 for (auto& u : g.units) {
-                    if (u.team != 0) continue;
+                    if (u.team != g.me) continue;
                     V2 p = cam.toScreen(u.x, u.y, 0.2f);
                     if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) u.selected = true;
                 }
@@ -394,7 +410,7 @@ static void handleInput(App& a, float dt) {
             a.tool = B_NONE; a.bulldoze = false; a.rallyMode = false; a.clearMode = false;
         } else {
             bool any = false;
-            for (auto& u : g.units) if (u.selected && u.team == 0) any = true;
+            for (auto& u : g.units) if (u.selected && u.team == g.me) any = true;
             if (any && a.hx >= 0) {
                 a.rmbDown = true; a.rDrag = false;
                 a.rStartX = a.hover.x; a.rStartY = a.hover.y;
@@ -444,21 +460,27 @@ bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input) {
     } else {
         if (input) handleInput(a, dt);
         a.cam.update();
-        bool frozen = a.g.gameOver || (a.g.victory && !a.g.victoryShown);
-        if (!frozen && a.speed > 0) {
-            float total = dt * a.speed;
-            while (total > 1e-5f) {
-                float step = std::min(total, 1.0f / 30.0f);
-                a.g.update(step);
-                total -= step;
+        if (a.g.versus) versusFrame(a, dt); // the ticks run when the other player's orders for them are in
+        else {
+            bool frozen = a.g.gameOver || (a.g.victory && !a.g.victoryShown);
+            if (!frozen && a.speed > 0) {
+                float total = dt * a.speed;
+                while (total > 1e-5f) {
+                    float step = std::min(total, 1.0f / 30.0f);
+                    a.g.update(step);
+                    total -= step;
+                }
             }
         }
-        for (auto& m : a.g.log) m.t += dt;
+        for (auto& m : a.g.my().log) m.t += dt;
         for (auto& m : a.markers) m.t += dt;
         a.markers.erase(std::remove_if(a.markers.begin(), a.markers.end(), [](const App::Marker& m) { return m.t > 1.4f; }), a.markers.end());
         a.pvOn = false;
         drawWorldOverlay(a);
+        beginDrafts(a);
         drawUI(a);
+        endDrafts(a);
+        if (a.g.versus) versusOverlay(a);
     }
 
     ImGui::Render();
@@ -552,6 +574,10 @@ int main(int argc, char** argv) {
         runGallery(a, win, batch, argv[2]);
     } else if (argc >= 3 && std::strcmp(argv[1], "--duel") == 0) {
         runDuel(a, argv[2], (argc >= 4 && std::strcmp(argv[3], "su") == 0) ? F_USSR : F_GERMANY);
+    } else if (argc >= 3 && std::strcmp(argv[1], "--mptest") == 0) {
+        runMpTest(a, win, batch, argv[2]);
+    } else if (argc >= 4 && std::strcmp(argv[1], "--mpnet") == 0) {
+        runMpNet(a, win, batch, argv[2], argv[3]);
     } else if (argc >= 3 && std::strcmp(argv[1], "--playtest") == 0) {
         runPlaytest(a, win, batch, argv[2], (argc >= 4 && std::strcmp(argv[3], "su") == 0) ? F_USSR : F_GERMANY);
     }

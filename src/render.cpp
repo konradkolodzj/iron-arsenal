@@ -155,12 +155,12 @@ float shadeFor(P3 n) {
 
 // ------------------------------------------------------------------ flat / legacy helpers
 void Iso::diamond(float x0, float y0, float x1, float y1, float z, Color c) {
-    b.quad(cam.toScreen(x0, y0, z), cam.toScreen(x1, y0, z), cam.toScreen(x1, y1, z), cam.toScreen(x0, y1, z), c);
+    b.quad(S(x0, y0, z), S(x1, y0, z), S(x1, y1, z), S(x0, y1, z), c);
 }
 
 void Iso::diamondT(int tex, float x0, float y0, float x1, float y1, float z, Color c, float s) {
     float uv[8] = {x0 * s, y0 * s, x1 * s, y0 * s, x1 * s, y1 * s, x0 * s, y1 * s};
-    b.quadT(tex, cam.toScreen(x0, y0, z), cam.toScreen(x1, y0, z), cam.toScreen(x1, y1, z), cam.toScreen(x0, y1, z), uv, c);
+    b.quadT(tex, S(x0, y0, z), S(x1, y0, z), S(x1, y1, z), S(x0, y1, z), uv, c);
 }
 
 void Iso::box(float x0, float y0, float x1, float y1, float z0, float z1, Color c) {
@@ -168,10 +168,12 @@ void Iso::box(float x0, float y0, float x1, float y1, float z0, float z1, Color 
     ct.a = c.a;
     if (z1 > z0) {
         auto side = [&](float ax, float ay, float bx, float by, P3 n) {
-            if (!cam.facing(n.x, n.y, n.z, (ax + bx) * 0.5f, (ay + by) * 0.5f, (z0 + z1) * 0.5f)) return;
+            n = tn(n);
+            P3 mid = tp({(ax + bx) * 0.5f, (ay + by) * 0.5f, (z0 + z1) * 0.5f});
+            if (!cam.facing(n.x, n.y, n.z, mid.x, mid.y, mid.z)) return;
             Color s = c * shadeFor(n);
             s.a = c.a;
-            b.quad(cam.toScreen(ax, ay, z0), cam.toScreen(bx, by, z0), cam.toScreen(bx, by, z1), cam.toScreen(ax, ay, z1), s);
+            b.quad(S(ax, ay, z0), S(bx, by, z0), S(bx, by, z1), S(ax, ay, z1), s);
         };
         side(x0, y1, x1, y1, {0, 1, 0});
         side(x1, y0, x1, y1, {1, 0, 0});
@@ -185,19 +187,22 @@ void Iso::boxT(float x0, float y0, float x1, float y1, float z0, float z1, Color
     auto wallRun = [&](float ax, float ay, float bx, float by, P3 n) {
         float len = std::hypot(bx - ax, by - ay);
         int segs = std::max(1, (int)std::lround(len));
-        Color c = wall * shadeFor(n);
+        Color c = wall * shadeFor(tn(n));
         c.a = wall.a;
         for (int i = 0; i < segs; i++) {
             float t0 = i / (float)segs, t1 = (i + 1) / (float)segs;
             float px0 = ax + (bx - ax) * t0, py0 = ay + (by - ay) * t0;
             float px1 = ax + (bx - ax) * t1, py1 = ay + (by - ay) * t1;
             float uv[8] = {0, 1, 1, 1, 1, 0, 0, 0};
-            b.quadT(wallTex, cam.toScreen(px0, py0, z0), cam.toScreen(px1, py1, z0), cam.toScreen(px1, py1, z1),
-                    cam.toScreen(px0, py0, z1), uv, c);
+            b.quadT(wallTex, S(px0, py0, z0), S(px1, py1, z0), S(px1, py1, z1), S(px0, py0, z1), uv, c);
         }
     };
     if (z1 > z0) {
-        auto vis = [&](P3 n, float px, float py) { return cam.facing(n.x, n.y, n.z, px, py, (z0 + z1) * 0.5f); };
+        auto vis = [&](P3 n, float px, float py) {
+            n = tn(n);
+            P3 p = tp({px, py, (z0 + z1) * 0.5f});
+            return cam.facing(n.x, n.y, n.z, p.x, p.y, p.z);
+        };
         if (vis({0, 1, 0}, (x0 + x1) * 0.5f, y1)) wallRun(x0, y1, x1, y1, {0, 1, 0});
         if (vis({1, 0, 0}, x1, (y0 + y1) * 0.5f)) wallRun(x1, y0, x1, y1, {1, 0, 0});
         if (vis({0, -1, 0}, (x0 + x1) * 0.5f, y0)) wallRun(x1, y0, x0, y0, {0, -1, 0});
@@ -216,7 +221,7 @@ void Iso::obox(float cx, float cy, float len, float wid, float ang, float z0, fl
 }
 
 void Iso::line3(float x0, float y0, float z0, float x1, float y1, float z1, float w, Color c) {
-    V2 p0 = cam.toScreen(x0, y0, z0), p1 = cam.toScreen(x1, y1, z1);
+    V2 p0 = S(x0, y0, z0), p1 = S(x1, y1, z1);
     if (p0.w <= 0 || p1.w <= 0) return;
     b.line(p0, p1, std::max(1.0f, w * 0.5f * (cam.zoomAt(p0) + cam.zoomAt(p1))), c);
 }
@@ -229,6 +234,12 @@ void Iso::cylinderish(float cx, float cy, float r, float z0, float z1, Color c) 
 // ------------------------------------------------------------------ shaded meshes
 void Iso::face(const P3* w, int n, Color c, int tex, const P3* local) {
     if (n < 3) return;
+    P3 wt[32];
+    if (turn) { // (a half turn keeps the winding: the normal comes out turned with the points)
+        n = std::min(n, 32);
+        for (int i = 0; i < n; i++) wt[i] = tp(w[i]);
+        w = wt;
+    }
     P3 nrm = norm3(cross3(w[1] - w[0], w[2] - w[0]));
     if (std::fabs(nrm.x) + std::fabs(nrm.y) + std::fabs(nrm.z) < 1e-6f && n > 3) nrm = norm3(cross3(w[2] - w[0], w[3] - w[0]));
     if (!cam.facing(nrm.x, nrm.y, nrm.z, w[0].x, w[0].y, w[0].z)) nrm = nrm * -1.0f; // light the side we see
@@ -337,7 +348,7 @@ void Iso::dome(const Xf& f, float cx, float cy, float z0, float rx, float ry, fl
 }
 
 void Iso::sprite(int tex, float x, float y, float z, float size, Color c, float rot) {
-    V2 p = cam.toScreen(x, y, z);
+    V2 p = S(x, y, z);
     if (p.w <= 0) return;
     float r = size * TILE_HW * cam.zoomAt(p);
     float cr = std::cos(rot) * r, sr = std::sin(rot) * r;

@@ -1,7 +1,10 @@
 // Application state shared by input, drawing and UI.
 #pragma once
+#include "cmd.h"
 #include "game.h"
 #include "render.h"
+
+struct Versus;
 
 enum Screen { SCR_MENU, SCR_GAME };
 
@@ -64,8 +67,24 @@ struct App {
     Design pvDesign;
     bool restartConfirm = false;
 
+    // versus (versus.cpp): the link to the other player's computer; null in single player
+    Versus* vs = nullptr;
+    bool showLobby = false, showResearch = false, leaveConfirm = false;
+    // the Design Bureau edits drafts in a versus game: the designs the simulation uses change when the
+    // orders that carry them come round (see syncDrafts)
+    std::vector<Design> draftDesigns;
+    std::vector<SquadDesign> draftSquads;
+    bool drafting = false;        // the drafts are swapped into the game while the UI is drawn
+    int limitEditB = -1, limitEdit = 0; // the stock limit slider being dragged (shown until the order lands)
+    int dragTileX = -1, dragTileY = -1; // last tile bulldozed / emptied in this drag (one order per tile)
+
     App() { cam.persp = true; }
     void startGame(Faction f, unsigned seed = 0); // seed 0: a new random battlefield
+    void startVersus(Faction f0, unsigned seed, int me); // both computers: the same faction for side 0 and seed
+    void cmd(Cmd c);              // an order from this computer's player (see cmd.h)
+    void deleteDesign(int i);     // from the Design Bureau
+    void deleteSquad(int i);
+    void lookHome();              // the camera on the player's own factory, the front ahead
 };
 
 void drawWorld(App& a, Batch& b);
@@ -78,6 +97,12 @@ void orderDigSelected(App& a);
 void orderCoverSelected(App& a);
 void drawWorldOverlay(App& a);   // ImGui background-list text & bars
 void drawUI(App& a);
+void researchWindow(App& a);      // versus (versus.cpp)
+void lobbyWindow(App& a);         // host or join a versus game (versus.cpp)
+void versusFrame(App& a, float dt); // versus: the network and the simulation's ticks (versus.cpp)
+void versusOverlay(App& a);       // versus: waiting, connection lost, the end of the game (versus.cpp)
+void beginDrafts(App& a);         // versus: the bureau's drafts in place for the UI
+void endDrafts(App& a);           // ... and the orders for what changed
 void drawMenu(App& a);
 Color factionColor(Faction f, bool infantry);
 void designWindow(App& a);  // the Design Bureau (designer.cpp)

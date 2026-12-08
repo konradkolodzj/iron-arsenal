@@ -34,6 +34,7 @@ const TrPair PL[] = {
 #include "lang/pl_blueprint.inc"
 #include "lang/pl_defs.inc"
 #include "lang/pl_game.inc"
+#include "lang/pl_versus.inc"
     {nullptr, nullptr}};
 
 const std::unordered_map<std::string, const char*>& table() {

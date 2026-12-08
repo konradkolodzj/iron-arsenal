@@ -8,6 +8,10 @@ tanks that **you design**.
 Play as **Germany** or the **Soviet Union**. Intel tells you what the next wave brings and
 when it attacks. Survive 12 waves to break the offensive (endless after that).
 
+**Multiplayer: play against another person** (main menu, *Multiplayer*). Both factories stand on one
+battlefield, facing each other; destroy the enemy headquarters. The two games connect directly, with no
+server and no ports to open: you swap two codes over any chat. See [Multiplayer](#multiplayer-versus).
+
 **Languages: English and Polish (Polski).** The game starts in your computer's language. You can switch at
 any time with the buttons on the main menu or in Options, and the choice is saved in `iron_arsenal.cfg`.
 
@@ -50,7 +54,8 @@ are generated at startup, so the game has no asset files.
 
 ## Build
 
-Requirements: CMake 3.18+, a C++17 compiler, git (CMake downloads GLFW 3.4 and Dear ImGui 1.91.5).
+Requirements: CMake 3.18+, a C++17 compiler, git (CMake downloads GLFW 3.4, Dear ImGui 1.91.5 and
+libjuice 1.7.6, the small ICE library behind multiplayer, MPL-2.0; all are built into the one exe).
 
 ### Windows (Visual Studio 2022/2026)
 ```powershell
@@ -266,6 +271,52 @@ torsion bars, cast turrets, wide tracks).
 **Interface.** The UI uses Roboto (embedded in the exe) and scales with the window: 100% at 1600×900,
 bigger when the window is bigger (maximised on a 1440p screen it is 160%), down to 75% for small windows.
 
+## Multiplayer (versus)
+
+**Connecting.** One player hosts, the other joins. Nothing goes through a server of ours:
+1. **Host:** *Multiplayer* → choose your side → *Host a game*. After a moment an invitation code appears
+   (`IA1-...`, about 65 characters). Click *Copy code* and send it to the other player by any chat.
+2. **Guest:** *Multiplayer* → *Join a game* → paste the invitation code → *Join*. A reply code appears;
+   copy it and send it back.
+3. **Host:** paste the reply code → *Connect*. The battle starts as soon as the two games reach each other
+   (usually within a second or two). The guest plays the other side.
+
+Codes ignore spaces, line breaks and case, so it doesn't matter how the chat wraps them, and a mistyped code
+is refused with a clear message. If Windows asks whether Iron Arsenal may use the network, allow it.
+
+**How it works.** The codes carry each computer's addresses (its home network address and its public
+internet address). To learn its public address, the game asks a public STUN server (Google's
+`stun.l.google.com:19302`) once; that server sees only the request, never the game. Then both games send
+packets to each other at the same time, which opens a path through both home routers (UDP hole punching,
+the ICE standard, via libjuice). No port forwarding is needed. On top of that runs a reliable, ordered
+message channel that resends lost packets.
+
+Both computers run the whole battle. Every order you give (build, rotate, recruit, move, research, a new
+design...) is sent to the other game and carried out on both at the same simulation step, a fraction of a
+second after you give it (the delay is set from the ping when the battle starts and shown in the top bar's
+tooltip). Every second the two games compare a fingerprint of the whole battle, so if they ever drifted
+apart you would see an *Out of step* message (and a `desync_side*.log` to send in) instead of two
+different battles.
+
+**What is different from single player.**
+- The map is 160 tiles wide: your factory on one side, theirs on the other, turned round so both start with
+  the same ground. You may only build on your own half. The road runs between the two front lines.
+- There are no enemy waves. The ministry still sends money on the waves' timetable (first after 7 minutes,
+  then every 5½), to both players, and the state funding grows a little each time.
+- New weapons come from **research** (the *Research* window): half-tracks, medium and heavy hulls and four
+  bigger guns, each paid with money and taking a minute or two. One project at a time.
+- Space or the *Pause* button pauses for both players; either can resume. There is no 2x/4x speed.
+- *Give up* ends the battle and the other player wins.
+
+**Limits.**
+- Both players need the same version of the game, built for the same system (Windows with Windows,
+  Linux with Linux). The game checks this when it connects. Different systems round some calculations
+  differently, which would split the battle.
+- If **both** players are behind strict routers (some mobile networks, carrier-grade NAT, office firewalls),
+  a direct connection may be impossible; the lobby then says it could not connect. One player on a normal
+  home connection is usually enough. Players on the same home network always connect.
+- If the other computer stops answering for 15 seconds, the game reports the connection lost.
+
 ## Source layout
 
 | File | Contents |
@@ -285,6 +336,10 @@ bigger when the window is bigger (maximised on a 1440p screen it is 160%), down 
 | `src/lang.*` | languages: `tr()` looks up the Polish text of an English one (`trf` formats, `trn` counts with Polish plurals) |
 | `src/lang/pl_*.inc` | the Polish texts, one table per part of the game |
 | `tools/lang_check.py` | checks the tables: every translated text has an entry, the same `%d`/`%s`, three plural forms |
+| `src/cmd.*` | a player's orders as small messages (everything a player does goes through `Game::exec`), the state fingerprint |
+| `src/lockstep.h` | multiplayer: both games run the same orders at the same simulation step |
+| `src/versus.cpp` | multiplayer: the session, the lobby, the research window, the Design Bureau's drafts |
+| `src/net.*` | the direct link between two games: codes, UDP hole punching (libjuice), reliable messages |
 | `src/autotest.cpp` | test modes, see below |
 
 ## Test modes
@@ -323,6 +378,20 @@ example `iron_arsenal --gallery <dir> --lang pl`) to run them in Polish, which a
   survive 14 waves or more: riflemen in trenches hold waves 1–2, AT rifles waves 3–4, and AT guns arrive around
   wave 5. With the armour model about a quarter of AT-rifle hits on a light tank ricochet, so the AT rifle
   has 40 mm penetration and 20 damage per penetrating hit (3 AT rifle teams beat a light tank ~7/12).
+
+- `iron_arsenal --mptest <dir>`: multiplayer in one process. Two versus games are joined by a pretend
+  network that delays packets by 30–70 ms (sometimes 300 ms) and freezes each game now and then; a bot on
+  each side builds the playtest factory, researches, recruits, attacks, digs in, splits and merges squads and
+  edits designs, all through orders. The test compares the two games after **every** tick (a whole battle, about
+  17,000 ticks), checks the game keeps pace with the clock, and checks that a deliberate one-coin difference
+  is caught within a second. It also checks that designs and orders survive the trip through the wire, and
+  that the two halves of the map mirror each other. Screenshots: both players' home views and the middle.
+- `iron_arsenal --mpnet host <dir>` and `iron_arsenal --mpnet join <dir>` (start both at once, same `<dir>`):
+  the real thing between two processes: the codes (swapped through files), the direct link, the version check,
+  and three minutes of bot play over the network, with the games' own fingerprint check. Each writes `PASS` or
+  `FAIL` to `mpnet_host.log` / `mpnet_join.log`.
+- `iron_arsenal --nettest host|join <dir> [--loss N]` (both at once) and `--nettest codes <dir>`: the network
+  link alone: 3000 messages each way with N% of packets dropped, and every kind of bad code refused.
 
 **Adding or changing a text.**
 1. Wrap it in `tr("...")`, or `trf` / `trn` (window titles: `trw`, table literals: `N_`).

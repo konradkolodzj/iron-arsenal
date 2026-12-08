@@ -8,6 +8,36 @@
 
 const int DX[4] = {1, 0, -1, 0};
 const int DY[4] = {0, 1, 0, -1};
+int MAP_W = MAP_W_SP;
+
+// versus: what can be researched, in the order of the single-player unlocks
+const ResearchDef RESEARCH[RS_COUNT] = {
+    {N_("Half-tracks"), 0, 300, 45, -1},
+    {N_("Gun: %s"), 2, 400, 60, -1},
+    {N_("Medium hull, torsion bar suspension"), 0, 600, 75, -1},
+    {N_("%s, cast turrets"), 3, 800, 90, RS_GUN2},
+    {N_("%s, wide tracks"), 4, 1100, 105, RS_GUN3},
+    {N_("Heavy hull, large turret"), 0, 1400, 120, RS_MEDIUM},
+    {N_("Gun: %s"), 5, 1500, 120, RS_GUN4},
+};
+
+void applyResearch(Tech& t, int r) {
+    switch (r) {
+        case RS_HALFTRACK: t.halftrack = true; break;
+        case RS_GUN2: t.gunTier = std::max(t.gunTier, 2); break;
+        case RS_MEDIUM: t.medium = true; t.torsion = true; break;
+        case RS_GUN3: t.gunTier = std::max(t.gunTier, 3); t.cast = true; break;
+        case RS_GUN4: t.gunTier = std::max(t.gunTier, 4); t.wide = true; break;
+        case RS_HEAVY: t.heavy = true; t.large = true; break;
+        case RS_GUN5: t.gunTier = 5; break;
+        default: break;
+    }
+}
+
+std::string researchName(int r, Faction f) {
+    const ResearchDef& R = RESEARCH[r];
+    return R.gunTier > 0 ? trf(R.name, gunName(R.gunTier, f)) : std::string(tr(R.name));
+}
 
 float frand(std::mt19937& r, float a, float b) {
     std::uniform_real_distribution<float> d(a, b);
@@ -34,71 +64,120 @@ int defaultLimit(Item out) {
 }
 
 // ============================================================ setup
-void Game::init(Faction f, unsigned seed) {
-    *this = Game();
-    faction = f;
-    enemyFaction = f == F_GERMANY ? F_USSR : F_GERMANY;
-    rng.seed((unsigned)(f * 7919 + 42));
-    if (seed == 0) {
-        std::random_device rd;
-        seed = rd() ^ (unsigned)std::chrono::steady_clock::now().time_since_epoch().count();
-        if (seed == 0) seed = 1;
-    }
-    mapSeed = seed;
-    grid.assign(MAP_W * MAP_H, -1);
-    genBattlefield();
-    place(B_HQ, HQ_X, HQ_Y, 0, true);
-    designs = defaultDesigns(f);
-    squads = defaultSquads(f);
-    stock.fill(0);
-    stock[I_RIFLE] = 5;
-    trainOrder = {{I_ORE, 2}, {I_COAL, 2}, {I_WOOD, 1}};
-    // two squads already at the front
-    for (int i = 0; i < 2; i++) {
-        Unit& u = spawnSquad(squads[0]);
-        u.x = rallyX + (i - 0.5f) * 2.0f;
-        u.y = rallyY + (i == 0 ? -3.0f : 3.0f);
-        u.hasMove = false;
-    }
-    planWave();
-    notify(f == F_GERMANY ? tr("You command the German arsenal. Build a factory, arm your men, hold the line.")
-                          : tr("You command the Soviet arsenal. Build a factory, arm your men, hold the line."),
-           Color(1, 0.9f, 0.5f));
-    notify(tr("Open Help (F1) for a quick start guide."), Color(0.8f, 0.9f, 1));
-    notify(mapReport, Color(0.85f, 0.95f, 0.75f));
+static unsigned freshSeed() {
+    std::random_device rd;
+    unsigned seed = rd() ^ (unsigned)std::chrono::steady_clock::now().time_since_epoch().count();
+    return seed ? seed : 1;
 }
 
-void Game::notify(const std::string& s, Color c) {
-    log.push_back({s, 0, c});
+// a side's starting factory: the HQ, the designs, a little stock and two squads at the rally point
+static void startSide(Game& g, int s) {
+    Side& S = g.sd[s];
+    g.place(B_HQ, g.sideTX(s, HQ_X, 3), g.sideTY(s, HQ_Y, 3), Game::sideDir(s, 0), true, s);
+    S.designs = defaultDesigns(S.faction);
+    S.squads = defaultSquads(S.faction);
+    S.stock.fill(0);
+    S.stock[I_RIFLE] = 5;
+    S.trainOrder = {{I_ORE, 2}, {I_COAL, 2}, {I_WOOD, 1}};
+    S.rallyX = g.sideX(s, 52.5f);
+    S.rallyY = g.sideY(s, 26.5f);
+    // two squads already at the front
+    for (int i = 0; i < 2; i++) {
+        Unit& u = g.spawnSquad(S.squads[0], s);
+        u.x = g.sideX(s, 52.5f + (i - 0.5f) * 2.0f);
+        u.y = g.sideY(s, 26.5f + (i == 0 ? -3.0f : 3.0f));
+        u.hasMove = false;
+    }
+}
+
+void Game::init(Faction f, unsigned seed) {
+    *this = Game();
+    MAP_W = MAP_W_SP;
+    sd[0].faction = f;
+    sd[1].faction = f == F_GERMANY ? F_USSR : F_GERMANY;
+    rng.seed((unsigned)(f * 7919 + 42));
+    if (seed == 0) seed = freshSeed();
+    mapSeed = seed;
+    grid.assign(MAP_W * MAP_H, -1);
+    genBattlefield(MAP_W);
+    buildCover();
+    startSide(*this, 0);
+    planWave();
+    notify(0, f == F_GERMANY ? tr("You command the German arsenal. Build a factory, arm your men, hold the line.")
+                             : tr("You command the Soviet arsenal. Build a factory, arm your men, hold the line."),
+           Color(1, 0.9f, 0.5f));
+    notify(0, tr("Open Help (F1) for a quick start guide."), Color(0.8f, 0.9f, 1));
+    notify(0, mapReport, Color(0.85f, 0.95f, 0.75f));
+}
+
+void Game::initVersus(Faction f0, unsigned seed) {
+    *this = Game();
+    MAP_W = MAP_W_VS;
+    versus = true;
+    sd[0].faction = f0;
+    sd[1].faction = f0 == F_GERMANY ? F_USSR : F_GERMANY;
+    rng.seed(seed * 2654435761u + 99);
+    mapSeed = seed ? seed : 1;
+    grid.assign(MAP_W * MAP_H, -1);
+    // one half of the battlefield, then the same ground turned round for the other side
+    genBattlefield(MAP_W / 2);
+    int H = MAP_W / 2;
+    for (int y = 0; y < MAP_H; y++)
+        for (int x = 0; x < H; x++) decor[(MAP_H - 1 - y) * MAP_W + (MAP_W - 1 - x)] = decor[y * MAP_W + x];
+    for (size_t i = 0, n = ruins.size(); i < n; i++) {
+        Ruin r = ruins[i];
+        ruins.push_back({MAP_W - r.x - r.w, MAP_H - r.y - r.h, r.w, r.h, r.seed});
+    }
+    for (size_t i = 0, n = wire.size(); i < n; i++) wire.push_back({MAP_W - wire[i].x, MAP_H - wire[i].y, wire[i].gap});
+    for (size_t i = 0, n = hedgehogs.size(); i < n; i++) hedgehogs.push_back({MAP_W - hedgehogs[i].x, MAP_H - hedgehogs[i].y, hedgehogs[i].ang + PI_F});
+    for (size_t i = 0, n = lanes.size(); i < n; i++) {
+        auto l = lanes[i];
+        for (auto& p : l) p = {MAP_W - p.first, MAP_H - p.second};
+        lanes.push_back(l);
+    }
+    buildCover();
+    for (int s = 0; s < 2; s++) startSide(*this, s);
+    for (int s = 0; s < 2; s++) {
+        notify(s, sd[s].faction == F_GERMANY ? tr("You command the German arsenal. Take the enemy headquarters, hold your own.")
+                                             : tr("You command the Soviet arsenal. Take the enemy headquarters, hold your own."),
+               Color(1, 0.9f, 0.5f));
+        notify(s, tr("Research new weapons in the Research window. The ministry sends money every few minutes."), Color(0.8f, 0.9f, 1));
+        notify(s, mapReport, Color(0.85f, 0.95f, 0.75f));
+    }
+}
+
+void Game::notify(int s, const std::string& text, Color c) {
+    std::deque<Message>& log = sd[s & 1].log;
+    log.push_back({text, 0, c});
     while (log.size() > 8) log.pop_front();
 }
 
 // ============================================================ queries
-int Game::workersNeeded() const {
+int Game::workersNeeded(int s) const {
     int n = 0;
     for (auto& b : buildings)
-        if (b.alive) n += BDEFS[b.type].workers;
+        if (b.alive && b.owner == s) n += BDEFS[b.type].workers;
     return n;
 }
-float Game::workEff() const {
-    int need = workersNeeded();
+float Game::workEff(int s) const {
+    int need = workersNeeded(s);
     if (need <= 0) return 1.0f;
-    float e = std::min(1.0f, (float)workers / need);
-    if (money <= 0) e *= 0.5f; // unpaid workers slack off
+    float e = std::min(1.0f, (float)sd[s].workers / need);
+    if (sd[s].money <= 0) e *= 0.5f; // unpaid workers slack off
     return e;
 }
-int Game::incomePerMin() const { return 220 + 20 * wavesSurvived; }
-int Game::upkeepPerMin() const {
+int Game::incomePerMin(int s) const { return 220 + 20 * (versus ? sd[s].grants : wavesSurvived); }
+int Game::upkeepPerMin(int s) const {
     // gun crews and tank crews (plus fuel) cost money too - an army cannot grow for free
     int army = 0;
     for (auto& u : units)
-        if (u.alive && u.team == 0) army += u.kind == UK_ATGUN ? 5 : (u.kind == UK_VEHICLE ? 8 : 0);
-    return workers * 2 + menCount() + trucks * 2 + army;
+        if (u.alive && u.team == s) army += u.kind == UK_ATGUN ? 5 : (u.kind == UK_VEHICLE ? 8 : 0);
+    return sd[s].workers * 2 + menCount(s) + sd[s].trucks * 2 + army;
 }
-int Game::menCount() const {
+int Game::menCount(int s) const {
     int n = 0;
     for (auto& u : units)
-        if (u.alive && u.team == 0 && u.kind == UK_INF) n += u.men;
+        if (u.alive && u.team == s && u.kind == UK_INF) n += u.men;
     return n;
 }
 Unit* Game::unitById(int id) {
@@ -106,6 +185,16 @@ Unit* Game::unitById(int id) {
     for (auto& u : units)
         if (u.id == id && u.alive) return &u;
     return nullptr;
+}
+int Game::unitIndex(int id) const {
+    for (int i = 0; i < (int)units.size(); i++)
+        if (units[i].id == id && units[i].alive) return i;
+    return -1;
+}
+int Game::hqIndex(int s) const {
+    for (int i = 0; i < (int)buildings.size(); i++)
+        if (buildings[i].alive && buildings[i].type == B_HQ && buildings[i].owner == s) return i;
+    return -1;
 }
 
 // ============================================================ battlefield props
@@ -129,7 +218,7 @@ static float mapNoise(float x, float y, unsigned seed) {
 
 // A new battlefield from mapSeed: the road's course, villages and farms, woods, hedgerows, farm lanes,
 // shelled ground, the wire and the obstacles all change from game to game.
-void Game::genBattlefield() {
+void Game::genBattlefield(int genW) {
     std::mt19937 mr(mapSeed);
     auto U = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(mr); };
     auto I = [&](int a, int b) { return std::uniform_int_distribution<int>(a, b)(mr); };
@@ -143,13 +232,18 @@ void Game::genBattlefield() {
     roadA2 = U(0.4f, 3.0f); roadF2 = U(0.12f, 0.26f); roadP2 = U(0, 2 * PI_F);
     float swing = roadA1 + roadA2;
     roadC = std::clamp(MAP_H * 0.5f + U(-10, 10), 5 + swing, MAP_H - 5 - swing);
+    if (genW < MAP_W) { // versus: the road runs through the map's centre, so turned round it joins up with itself
+        roadC = MAP_H * 0.5f;
+        roadP1 = -roadF1 * MAP_W * 0.5f;
+        roadP2 = -roadF2 * MAP_W * 0.5f;
+    }
 
     // ---- what kind of country: open or wooded, lightly or heavily shelled, many hedges or few
     float woodAmt = U(0, 1), shellAmt = U(0.15f, 1), hedgeAmt = U(0, 1);
     float woodT = 0.80f - 0.22f * woodAmt;
     int woodTiles = 0;
     for (int y = 0; y < MAP_H; y++)
-        for (int x = 0; x < MAP_W; x++) {
+        for (int x = 0; x < genW; x++) {
             float r = U(0, 1);
             uint8_t d = 0;
             bool edge = y < 2 || y >= MAP_H - 2;
@@ -182,16 +276,16 @@ void Game::genBattlefield() {
     for (int k = 0; k < nHedge; k++) {
         float amp = U(0.4f, 2.4f), fr = U(0.08f, 0.22f), ph = U(0, 2 * PI_F), gapP = U(0.08f, 0.3f);
         if (U(0, 1) < 0.72f) { // north-south
-            int hx = I(FRONT_X + 14, MAP_W - 5), y0 = I(1, MAP_H / 3), y1 = I(MAP_H * 2 / 3, MAP_H - 2);
+            int hx = I(FRONT_X + 14, genW - 5), y0 = I(1, MAP_H / 3), y1 = I(MAP_H * 2 / 3, MAP_H - 2);
             int every = I(4, 7);
             for (int y = y0; y <= y1; y++) {
                 int x = hx + (int)std::lround(amp * std::sin(y * fr + ph));
-                if (x < FRONT_X + 1 || x >= MAP_W) continue;
+                if (x < FRONT_X + 1 || x >= genW) continue;
                 if (U(0, 1) > gapP && (y / every + k) % 4 != 0) D(x, y) = DC_HEDGE;
             }
         } else { // a stretch east-west
-            int hy = I(3, MAP_H - 4), x0 = I(FRONT_X + 8, MAP_W - 14), len = I(8, 24);
-            for (int x = x0; x < std::min(MAP_W, x0 + len); x++) {
+            int hy = I(3, MAP_H - 4), x0 = I(FRONT_X + 8, genW - 14), len = I(8, 24);
+            for (int x = x0; x < std::min(genW, x0 + len); x++) {
                 int y = hy + (int)std::lround(amp * 0.5f * std::sin(x * fr + ph));
                 if (y < 1 || y >= MAP_H - 1) continue;
                 if (U(0, 1) > gapP && (x / 6 + k) % 4 != 0) D(x, y) = DC_HEDGE;
@@ -206,7 +300,7 @@ void Game::genBattlefield() {
         return false;
     };
     auto addRuin = [&](float hx, float hy, float w, float h) {
-        if (hx < FRONT_X + 4 || hx + w > MAP_W - 1 || hy < 1 || hy + h > MAP_H - 1) return false;
+        if (hx < FRONT_X + 4 || hx + w > genW - 1 || hy < 1 || hy + h > MAP_H - 1) return false;
         if (overlapsRuin(hx, hy, w, h)) return false;
         for (int y = (int)hy; y <= (int)(hy + h); y++)
             for (int x = (int)hx; x <= (int)(hx + w); x++)
@@ -226,7 +320,7 @@ void Game::genBattlefield() {
 
     // ---- the road clears everything in its way
     auto markRoad = [&]() {
-        for (int x = FRONT_X - 1; x < MAP_W; x++)
+        for (int x = FRONT_X - 1; x < genW; x++)
             for (int y = 0; y < MAP_H; y++)
                 if (std::fabs(y + 0.5f - roadY(x + 0.5f)) < 1.3f) D(x, y) = DC_ROAD;
     };
@@ -235,7 +329,7 @@ void Game::genBattlefield() {
     // ---- farm lanes off the road, north or south, often ending at a farm
     int nLane = I(0, 2), farms = 0;
     for (int l = 0; l < nLane; l++) {
-        float x = U(FRONT_X + 12, MAP_W - 10), y = roadY(x), dir = U(0, 1) < 0.5f ? -1.0f : 1.0f;
+        float x = U(FRONT_X + 12, genW - 10), y = roadY(x), dir = U(0, 1) < 0.5f ? -1.0f : 1.0f;
         float len = U(8, 26), drift = U(-0.5f, 0.5f);
         std::vector<std::pair<float, float>> pts;
         pts.push_back({x, y});
@@ -244,7 +338,7 @@ void Game::genBattlefield() {
             drift = std::clamp(drift + U(-0.25f, 0.25f), -0.7f, 0.7f);
             x += drift;
             y += dir;
-            if (y < 1 || y > MAP_H - 1 || x < FRONT_X + 6 || x > MAP_W - 2) break;
+            if (y < 1 || y > MAP_H - 1 || x < FRONT_X + 6 || x > genW - 2) break;
             pts.push_back({x, y});
         }
         if (pts.size() < 4) continue;
@@ -266,7 +360,7 @@ void Game::genBattlefield() {
     int nVil = I(1, 3), villages = 0;
     std::vector<float> vxs;
     for (int tries = 0; tries < 40 && (int)vxs.size() < nVil; tries++) {
-        float vx = U(FRONT_X + 15, MAP_W - 9);
+        float vx = U(FRONT_X + 15, genW - 9);
         bool far = true;
         for (float o : vxs) if (std::fabs(o - vx) < 16) far = false;
         if (far) vxs.push_back(vx);
@@ -287,7 +381,7 @@ void Game::genBattlefield() {
     // ---- lone farmsteads out in the fields
     for (int f = I(0, 2); f > 0; f--)
         for (int tries = 0; tries < 20; tries++) {
-            float cx = U(FRONT_X + 12, MAP_W - 6), cy = U(5, MAP_H - 5);
+            float cx = U(FRONT_X + 12, genW - 6), cy = U(5, MAP_H - 5);
             if (std::fabs(cy - roadY(cx)) < 6) continue;
             if (addFarm(cx, cy)) { farms++; break; }
         }
@@ -323,7 +417,7 @@ void Game::genBattlefield() {
     }
 
     // ---- what the scouts report
-    float wf = woodTiles / (float)((MAP_W - FRONT_X) * MAP_H);
+    float wf = woodTiles / (float)((genW - FRONT_X) * MAP_H);
     // (in the player's language; each piece is a whole phrase so the Polish reads naturally)
     mapReport = trf("Scouts: %s, %s; %s%s; %s%s.",
                     wf < 0.04f ? tr("open fields") : (wf < 0.12f ? tr("copses and fields") : tr("thick woods")),
@@ -332,16 +426,20 @@ void Game::genBattlefield() {
                     farms ? (farms == 1 ? tr(", a farm off the road") : tr(", farms off the road")) : "",
                     belts == 2 ? tr("two belts of wire") : tr("a belt of wire"), nHedge >= 4 ? tr(", many hedgerows") : "");
     (void)wire2X;
+}
 
-    // cover objects, where the props are drawn (same jitter as draw.cpp)
+// cover objects on the battlefield, where the props are drawn (same jitter as draw.cpp)
+void Game::buildCover() {
+    auto D = [&](int x, int y) -> uint8_t& { return decor[y * MAP_W + x]; };
     coverStatic.clear();
     auto dh = [](int x, int y) {
         unsigned h = (unsigned)(x * 374761393 + y * 668265263);
         h = (h ^ (h >> 13)) * 1274126177u;
         return (h & 0xffff) / 65535.0f;
     };
+    int xEnd = versus ? MAP_W - FRONT_X + 1 : MAP_W; // (versus: both factory grounds left out alike)
     for (int y = 0; y < MAP_H; y++)
-        for (int x = FRONT_X - 1; x < MAP_W; x++) {
+        for (int x = FRONT_X - 1; x < xEnd; x++) {
             uint8_t d = D(x, y);
             float cx = x + 0.3f + 0.4f * dh(x, y + 5), cy = y + 0.3f + 0.4f * dh(x + 9, y);
             switch (d) {
@@ -370,11 +468,12 @@ void Game::genBattlefield() {
 }
 
 // ============================================================ building
-bool Game::canPlace(BType t, int x, int y, int dir, std::string* why) const {
+bool Game::canPlace(BType t, int x, int y, int dir, std::string* why, int s) const {
     const BuildingDef& d = BDEFS[t];
     auto fail = [&](const char* s) { if (why) *why = s; return false; };
     if (x < 0 || y < 0 || x + d.w > MAP_W || y + d.h > MAP_H) return fail(tr("Out of bounds"));
-    if (x < 2) return fail(tr("That is the railway"));
+    int lx = sideTX(s, x, d.w); // the column as the side sees it: the railway on the left, the front on the right
+    if (lx < 2) return fail(tr("That is the railway"));
     for (int j = 0; j < d.h; j++)
         for (int i = 0; i < d.w; i++)
             if (grid[(y + j) * MAP_W + (x + i)] >= 0) return fail(tr("Tile occupied"));
@@ -382,21 +481,23 @@ bool Game::canPlace(BType t, int x, int y, int dir, std::string* why) const {
         for (int i = 0; i < d.w; i++)
             if (decor[(y + j) * MAP_W + (x + i)] == DC_RUIN) return fail(tr("Ruins in the way"));
     if (t == B_TRENCH) {
-        if (x < FRONT_X) return fail(tr("Trenches go on the front line (east of the factory)"));
-    } else if (x + d.w > FRONT_X) {
+        if (lx < FRONT_X) return fail(tr("Trenches go on the front line (east of the factory)"));
+        if (versus && lx + d.w > MAP_W / 2) return fail(tr("Trenches go on your own half of the battlefield"));
+    } else if (lx + d.w > FRONT_X) {
         return fail(tr("Too close to the front - build inside the factory grounds"));
     }
-    if (t == B_PLATFORM && x != 2) return fail(tr("Platforms must touch the railway"));
-    if (money < d.cost) return fail(tr("Not enough money"));
+    if (t == B_PLATFORM && lx != 2) return fail(tr("Platforms must touch the railway"));
+    if (sd[s].money < d.cost) return fail(tr("Not enough money"));
     return true;
 }
 
-int Game::place(BType t, int x, int y, int dir, bool free) {
-    if (!free && !canPlace(t, x, y, dir)) return -1;
+int Game::place(BType t, int x, int y, int dir, bool free, int s) {
+    if (!free && !canPlace(t, x, y, dir, nullptr, s)) return -1;
     const BuildingDef& d = BDEFS[t];
-    if (!free) money -= d.cost;
+    if (!free) sd[s].money -= d.cost;
     Building b;
     b.type = t;
+    b.owner = s;
     b.x = x; b.y = y; b.w = d.w; b.h = d.h;
     b.dir = dir;
     b.hp = d.hp;
@@ -404,7 +505,7 @@ int Game::place(BType t, int x, int y, int dir, bool free) {
     auto rs = recipesFor(t);
     if (!rs.empty()) b.recipe = rs[0];
     if (b.recipe >= 0) b.limit = defaultLimit(RECIPES[b.recipe].out);
-    if (t == B_ASSEMBLY) b.design = designs.empty() ? -1 : 0;
+    if (t == B_ASSEMBLY) b.design = sd[s].designs.empty() ? -1 : 0;
     int idx = -1;
     for (int i = 0; i < (int)buildings.size(); i++)
         if (!buildings[i].alive) { idx = i; break; }
@@ -421,7 +522,7 @@ void Game::demolish(int idx, bool refund) {
     if (!b.alive) return;
     if (refund) {
         if (b.type == B_HQ) return;
-        money += BDEFS[b.type].cost / 2;
+        sd[b.owner].money += BDEFS[b.type].cost / 2;
     }
     for (int j = 0; j < b.h; j++)
         for (int i = 0; i < b.w; i++) grid[(b.y + j) * MAP_W + (b.x + i)] = -1;
@@ -442,7 +543,7 @@ bool Game::accepts(const Building& b, Item it) const {
 }
 
 void Game::insertItem(Building& b, Item it) {
-    if (b.type == B_HQ) stock[it]++;
+    if (b.type == B_HQ) sd[b.owner].stock[it]++;
     else b.in[it]++;
 }
 
@@ -541,13 +642,15 @@ void Game::outputMachine(int idx) {
 
 void Game::updateMachine(int idx, float dt, float eff) {
     Building& b = buildings[idx];
+    Side& S = sd[b.owner];
+    const std::vector<Design>& designs = S.designs;
     if (b.type == B_ASSEMBLY) {
         if (b.design < 0 || b.design >= (int)designs.size()) {
             b.designValid = false;
             b.status = N_("No design selected"); // (English: the status light and test logs read it; shown with tr())
             return;
         }
-        DesignStats s = computeStats(designs[b.design], tech, faction);
+        DesignStats s = computeStats(designs[b.design], S.tech, S.faction);
         b.designValid = s.errors.empty();
         b.need = s.bom;
         b.buildTime = s.buildTime;
@@ -556,8 +659,8 @@ void Game::updateMachine(int idx, float dt, float eff) {
             if (!b.designValid) { b.status = N_("Design not buildable"); return; }
             for (int i = 1; i < I_COUNT; i++)
                 if (b.in[i] < b.need[i]) { b.status = N_("Collecting parts"); return; }
-            if (money < b.moneyCost) { b.status = N_("Awaiting funds"); return; }
-            money -= b.moneyCost;
+            if (S.money < b.moneyCost) { b.status = N_("Awaiting funds"); return; }
+            S.money -= b.moneyCost;
             for (int i = 1; i < I_COUNT; i++) b.in[i] -= b.need[i];
             b.working = true;
             b.progress = 0;
@@ -568,18 +671,20 @@ void Game::updateMachine(int idx, float dt, float eff) {
             b.working = false;
             b.progress = 0;
             b.prodEff = std::min(1.0f, b.prodEff + 0.05f);
-            spawnVehicle(designs[b.design], b.x + b.w + 0.6f, b.y + b.h * 0.5f);
-            vehiclesBuilt++;
-            notify(trf("%s rolled off the line!", designs[b.design].name.c_str()), Color(0.6f, 1, 0.6f));
+            // out of the side facing the front
+            float ex = b.owner == 0 ? b.x + b.w + 0.6f : b.x - 0.6f;
+            spawnVehicle(designs[b.design], ex, b.y + b.h * 0.5f, b.owner);
+            S.vehiclesBuilt++;
+            notify(b.owner, trf("%s rolled off the line!", designs[b.design].name.c_str()), Color(0.6f, 1, 0.6f));
         }
         return;
     }
     if (b.recipe < 0) { b.status = N_("No recipe"); return; }
     const Recipe& r = RECIPES[b.recipe];
-    if (r.gunTier > tech.gunTier) { b.status = N_("Calibre not unlocked yet"); return; }
+    if (r.gunTier > S.tech.gunTier) { b.status = N_("Calibre not unlocked yet"); return; }
     if (!b.working) {
         if (b.out[r.out] + r.outN > MACHINE_OUT_CAP) { b.status = N_("Output full"); return; }
-        if (b.limit > 0 && stock[r.out] >= b.limit) { b.status = N_("Paused: HQ stock limit"); return; }
+        if (b.limit > 0 && S.stock[r.out] >= b.limit) { b.status = N_("Paused: HQ stock limit"); return; }
         for (auto& p : r.in)
             if (b.in[p.first] < p.second) { b.status = N_("Waiting for input"); return; }
         for (auto& p : r.in) b.in[p.first] -= p.second;
@@ -590,7 +695,7 @@ void Game::updateMachine(int idx, float dt, float eff) {
     b.progress += dt * eff * b.prodEff / r.time;
     if (b.progress >= 1) {
         b.out[r.out] += r.outN;
-        produced[r.out] += r.outN;
+        S.produced[r.out] += r.outN;
         b.working = false;
         b.progress = 0;
         b.prodEff = std::min(1.0f, b.prodEff + 0.02f);
@@ -626,7 +731,7 @@ int Game::clearBelt(int idx) {
     if (b.type != B_BELT) return 0;
     int n = 0;
     for (auto& v : b.lane) {
-        for (auto& it : v) { stock[it.item]++; n++; }
+        for (auto& it : v) { sd[b.owner].stock[it.item]++; n++; }
         v.clear();
     }
     return n;
@@ -711,6 +816,7 @@ void Game::updateInserter(int idx, float dt) {
         return;
     } else if (s.type == B_HQ) {
         if (t.type == B_BELT) return; // don't dump the armory onto belts
+        ItemCounts& stock = sd[s.owner].stock;
         for (int i = 1; i < I_COUNT; i++)
             if (stock[i] > 0 && wanted((Item)i)) { stock[i]--; b.held = (Item)i; return; }
     } else {
@@ -720,12 +826,12 @@ void Game::updateInserter(int idx, float dt) {
 }
 
 void Game::updateFactory(float dt) {
-    float eff = workEff();
+    float eff[2] = {workEff(0), versus ? workEff(1) : 1.0f};
     int n = (int)buildings.size();
     for (int i = 0; i < n; i++) {
         Building& b = buildings[i];
         if (!b.alive) continue;
-        if (isMachine(b.type)) updateMachine(i, dt, eff);
+        if (isMachine(b.type)) updateMachine(i, dt, eff[b.owner]);
         if (!buildings[i].alive) continue;
         if (isMachine(b.type) || b.type == B_PLATFORM) outputMachine(i);
     }
@@ -736,38 +842,41 @@ void Game::updateFactory(float dt) {
 }
 
 // ============================================================ trains & economy
-int Game::trainOrderCost() const {
+int Game::trainOrderCost(int s) const {
     int c = 0, wag = 0;
-    for (auto& p : trainOrder) {
+    for (auto& p : sd[s].trainOrder) {
         c += ITEMS[p.first].importPrice * ITEMS[p.first].wagonCap * p.second;
         wag += p.second;
     }
     return wag > 0 ? c + 40 : 0;
 }
 
-bool Game::orderTrain(bool quiet) {
+bool Game::orderTrain(bool quiet, int s) {
+    Side& S = sd[s];
+    Train& train = S.train;
     if (train.state != 0) return false;
     int wag = 0;
-    for (auto& p : trainOrder) wag += p.second;
-    if (wag <= 0) { notify(tr("The train order is empty."), Color(1, 0.6f, 0.4f)); return false; }
-    int cost = trainOrderCost();
-    if (money < cost) {
-        if (!quiet) notify(tr("Not enough money for the train order."), Color(1, 0.5f, 0.4f));
+    for (auto& p : S.trainOrder) wag += p.second;
+    if (wag <= 0) { notify(s, tr("The train order is empty."), Color(1, 0.6f, 0.4f)); return false; }
+    int cost = trainOrderCost(s);
+    if (S.money < cost) {
+        if (!quiet) notify(s, tr("Not enough money for the train order."), Color(1, 0.5f, 0.4f));
         return false;
     }
-    money -= cost;
+    S.money -= cost;
     train = Train();
-    for (auto& p : trainOrder)
+    for (auto& p : S.trainOrder)
         for (int i = 0; i < p.second; i++) train.wagons.push_back({p.first, ITEMS[p.first].wagonCap});
     train.state = 1;
     train.timer = 10;
     train.y = -25;
-    if (!quiet) notify(trf("Train dispatched (%s). Arrives shortly.", trn(wag, "%d wagon", "%d wagons").c_str()), Color(0.8f, 0.9f, 1));
+    if (!quiet) notify(s, trf("Train dispatched (%s). Arrives shortly.", trn(wag, "%d wagon", "%d wagons").c_str()), Color(0.8f, 0.9f, 1));
     return true;
 }
 
-void Game::updateTrain(float dt) {
-    Train& t = train;
+void Game::updateTrain(int s, float dt) {
+    Side& S = sd[s];
+    Train& t = S.train;
     const float stopY = MAP_H - 1.5f;
     float prevY = t.y;
     switch (t.state) {
@@ -789,7 +898,7 @@ void Game::updateTrain(float dt) {
                     // the platform with the least stock that takes this cargo
                     Building* best = nullptr;
                     for (auto& b : buildings)
-                        if (b.alive && b.type == B_PLATFORM && b.filter == w.first && b.out[w.first] < PLATFORM_CAP)
+                        if (b.alive && b.owner == s && b.type == B_PLATFORM && b.filter == w.first && b.out[w.first] < PLATFORM_CAP)
                             if (!best || b.out[w.first] < best->out[w.first]) best = &b;
                     if (best) { best->out[w.first]++; w.second--; moved = true; }
                 }
@@ -802,8 +911,8 @@ void Game::updateTrain(float dt) {
                 // platforms are full: the supplier takes the rest back and refunds it
                 int refund = 0;
                 for (auto& w : t.wagons) { refund += w.second * ITEMS[w.first].importPrice; w.second = 0; }
-                money += refund;
-                notify(trf("Platforms full - undelivered cargo sent back (%d refunded).", refund), Color(1, 0.75f, 0.4f));
+                S.money += refund;
+                notify(s, trf("Platforms full - undelivered cargo sent back (%d refunded).", refund), Color(1, 0.75f, 0.4f));
                 t.state = 4;
             }
             break;
@@ -812,33 +921,33 @@ void Game::updateTrain(float dt) {
             t.y += std::min(7.0f, 0.4f + std::max(0.0f, t.y - stopY) * 0.9f) * dt; // pulls away slowly
             if (t.y > MAP_H + 30) {
                 t.state = 0;
-                trainRetry = 0;
-                trainWarned = false;
+                S.trainRetry = 0;
+                S.trainWarned = false;
             }
             break;
         default:
             // standing order: resupply only the cargo that runs low on its platforms (a third full or
             // less) - stockpiling raw material just ties up money
-            if (trainRepeat) {
-                trainRetry -= dt;
-                if (trainRetry <= 0) {
-                    trainRetry = 3;
-                    std::vector<std::pair<Item, int>> full = trainOrder, need;
+            if (S.trainRepeat) {
+                S.trainRetry -= dt;
+                if (S.trainRetry <= 0) {
+                    S.trainRetry = 3;
+                    std::vector<std::pair<Item, int>> full = S.trainOrder, need;
                     for (auto& p : full) {
                         if (p.second <= 0) continue;
                         int have = 0, cap = 0;
                         for (auto& b : buildings)
-                            if (b.alive && b.type == B_PLATFORM && b.filter == p.first) { have += b.out[p.first]; cap += PLATFORM_CAP; }
+                            if (b.alive && b.owner == s && b.type == B_PLATFORM && b.filter == p.first) { have += b.out[p.first]; cap += PLATFORM_CAP; }
                         if (cap == 0 || have * 3 <= cap) need.push_back(p);
                     }
                     if (need.empty()) break;
-                    trainOrder = need;
-                    bool ok = orderTrain(true);
-                    int cost = trainOrderCost();
-                    trainOrder = full;
-                    if (!ok && !trainWarned) {
-                        trainWarned = true;
-                        notify(trf("Standing train order waiting for funds (%d).", cost), Color(1, 0.7f, 0.4f));
+                    S.trainOrder = need;
+                    bool ok = orderTrain(true, s);
+                    int cost = trainOrderCost(s);
+                    S.trainOrder = full;
+                    if (!ok && !S.trainWarned) {
+                        S.trainWarned = true;
+                        notify(s, trf("Standing train order waiting for funds (%d).", cost), Color(1, 0.7f, 0.4f));
                     }
                 }
             }
@@ -877,21 +986,27 @@ void Game::updateVisuals(float dt) {
         p.size += p.grow * dt / std::max(0.5f, p.life);
     }
     puffs.erase(std::remove_if(puffs.begin(), puffs.end(), [](const Puff& p) { return p.t >= p.life; }), puffs.end());
-    // locomotive chimney
-    if (train.state >= 2 && train.y > -8 && train.y < MAP_H + 4) {
-        float rate = 3.0f + std::fabs(train.speed) * 1.6f;
-        if (U01(vrng) < rate * dt) emitPuff(1.0f, train.y - 0.62f, 1.12f, 0.28f, 3.2f, Color(0.30f, 0.29f, 0.28f, 0.75f), 0.8f, 0.12f);
-        if (train.state == 3 && U01(vrng) < 2.0f * dt) emitPuff(1.35f, train.y - 0.45f, 0.25f, 0.18f, 1.4f, Color(0.95f, 0.95f, 0.95f, 0.5f), 0.3f, 0.3f);
+    // locomotive chimneys
+    for (int s = 0; s < (versus ? 2 : 1); s++) {
+        const Train& train = sd[s].train;
+        if (train.state >= 2 && train.y > -8 && train.y < MAP_H + 4) {
+            float rate = 3.0f + std::fabs(train.speed) * 1.6f;
+            if (U01(vrng) < rate * dt) emitPuff(sideX(s, 1.0f), sideY(s, train.y - 0.62f), 1.12f, 0.28f, 3.2f, Color(0.30f, 0.29f, 0.28f, 0.75f), 0.8f, 0.12f);
+            if (train.state == 3 && U01(vrng) < 2.0f * dt) emitPuff(sideX(s, 1.35f), sideY(s, train.y - 0.45f), 0.25f, 0.18f, 1.4f, Color(0.95f, 0.95f, 0.95f, 0.5f), 0.3f, 0.3f);
+        }
     }
-    // working furnaces and foundries smoke
+    // working furnaces and foundries smoke (from the chimney: side 1's buildings are drawn turned round)
     for (auto& b : buildings) {
         if (!b.alive || !b.working) continue;
+        bool turned = versus && b.owner == 1;
+        auto px = [&](float lx) { return turned ? b.x + b.w - lx : b.x + lx; };
+        auto py = [&](float ly) { return turned ? b.y + b.h - ly : b.y + ly; };
         if (b.type == B_FURNACE && U01(vrng) < 1.6f * dt)
-            emitPuff(b.x + 0.5f, b.y + 0.5f, BDEFS[b.type].height + 1.45f, 0.25f, 4.0f, Color(0.33f, 0.31f, 0.30f, 0.6f), 0.7f, 0.1f);
+            emitPuff(px(0.5f), py(0.5f), BDEFS[b.type].height + 1.45f, 0.25f, 4.0f, Color(0.33f, 0.31f, 0.30f, 0.6f), 0.7f, 0.1f);
         if (b.type == B_FOUNDRY && U01(vrng) < 1.2f * dt)
-            emitPuff(b.x + 2.4f, b.y + 0.6f, BDEFS[b.type].height + 1.2f, 0.22f, 3.5f, Color(0.36f, 0.34f, 0.32f, 0.55f), 0.7f, 0.1f);
+            emitPuff(px(2.4f), py(0.6f), BDEFS[b.type].height + 1.2f, 0.22f, 3.5f, Color(0.36f, 0.34f, 0.32f, 0.55f), 0.7f, 0.1f);
         if (b.type == B_ENGINEWORKS && U01(vrng) < 0.6f * dt)
-            emitPuff(b.x + 0.6f, b.y + 0.6f, BDEFS[b.type].height + 1.1f, 0.18f, 3.0f, Color(0.5f, 0.5f, 0.5f, 0.45f), 0.6f, 0.1f);
+            emitPuff(px(0.6f), py(0.6f), BDEFS[b.type].height + 1.1f, 0.18f, 3.0f, Color(0.5f, 0.5f, 0.5f, 0.45f), 0.6f, 0.1f);
     }
     // burning wrecks
     for (auto& w : wrecks) {
@@ -905,42 +1020,95 @@ void Game::updateVisuals(float dt) {
     if (wrecks.size() > 40) wrecks.erase(wrecks.begin(), wrecks.begin() + (wrecks.size() - 40));
 }
 
-void Game::updateEconomy(float dt) {
-    moneyAcc += dt * (incomePerMin() - upkeepPerMin()) / 60.0f;
-    if (moneyAcc >= 1 || moneyAcc <= -1) {
-        int whole = (int)moneyAcc;
-        money += whole;
-        moneyAcc -= whole;
-        if (money < 0) money = 0;
+void Game::updateEconomy(int s, float dt) {
+    Side& S = sd[s];
+    S.moneyAcc += dt * (incomePerMin(s) - upkeepPerMin(s)) / 60.0f;
+    if (S.moneyAcc >= 1 || S.moneyAcc <= -1) {
+        int whole = (int)S.moneyAcc;
+        S.money += whole;
+        S.moneyAcc -= whole;
+        if (S.money < 0) S.money = 0;
     }
 }
 
-bool Game::recruit(int what) {
-    if (what < 0 || what >= (int)squads.size()) return false;
-    const SquadDesign& sd = squads[what];
-    std::string why = squadProblem(sd);
-    if (!why.empty()) { notify(sd.name + ": " + why, Color(1, 0.5f, 0.4f)); return false; }
-    int cost = squadMoney(sd);
-    if (money < cost) { notify(tr("Not enough money."), Color(1, 0.5f, 0.4f)); return false; }
+bool Game::recruit(int what, int s) {
+    Side& S = sd[s];
+    if (what < 0 || what >= (int)S.squads.size()) return false;
+    const SquadDesign& sq = S.squads[what];
+    std::string why = squadProblem(sq);
+    if (!why.empty()) { notify(s, sq.name + ": " + why, Color(1, 0.5f, 0.4f)); return false; }
+    int cost = squadMoney(sq);
+    if (S.money < cost) { notify(s, tr("Not enough money."), Color(1, 0.5f, 0.4f)); return false; }
     ItemCounts need{};
-    squadItems(sd, need);
+    squadItems(sq, need);
     for (int i = 1; i < I_COUNT; i++)
-        if (stock[i] < need[i]) {
-            notify(trf("Need %dx %s in the armory.", need[i], itemName(i, faction)), Color(1, 0.5f, 0.4f));
+        if (S.stock[i] < need[i]) {
+            notify(s, trf("Need %dx %s in the armory.", need[i], itemName(i, S.faction)), Color(1, 0.5f, 0.4f));
             return false;
         }
-    money -= cost;
-    for (int i = 1; i < I_COUNT; i++) stock[i] -= need[i];
-    spawnSquad(sd);
+    S.money -= cost;
+    for (int i = 1; i < I_COUNT; i++) S.stock[i] -= need[i];
+    spawnSquad(sq, s);
     return true;
 }
 
-bool Game::buyTruck() {
-    if (money < 250) { notify(tr("Not enough money."), Color(1, 0.5f, 0.4f)); return false; }
-    money -= 250;
-    trucks++;
-    notify(tr("Truck added to the motor pool - it will tow an AT gun."), Color(0.8f, 0.9f, 1));
+bool Game::buyTruck(int s) {
+    Side& S = sd[s];
+    if (S.money < 250) { notify(s, tr("Not enough money."), Color(1, 0.5f, 0.4f)); return false; }
+    S.money -= 250;
+    S.trucks++;
+    notify(s, tr("Truck added to the motor pool - it will tow an AT gun."), Color(0.8f, 0.9f, 1));
     return true;
+}
+
+bool Game::deleteDesign(int s, int idx) {
+    std::vector<Design>& v = sd[s].designs;
+    if (idx < 0 || idx >= (int)v.size() || v.size() <= 1) return false;
+    for (auto& b : buildings)
+        if (b.alive && b.owner == s && b.type == B_ASSEMBLY && b.design == idx) return false; // still being built
+    v.erase(v.begin() + idx);
+    for (auto& b : buildings)
+        if (b.alive && b.owner == s && b.type == B_ASSEMBLY && b.design > idx) b.design--;
+    return true;
+}
+
+// ============================================================ versus: research and the ministry's money
+bool Game::startResearch(int s, int r) {
+    Side& S = sd[s];
+    if (r < 0 || r >= RS_COUNT || S.research >= 0 || (S.researched >> r & 1u)) return false;
+    const ResearchDef& R = RESEARCH[r];
+    if (R.needs >= 0 && !(S.researched >> R.needs & 1u)) return false;
+    if (S.money < R.cost) { notify(s, tr("Not enough money."), Color(1, 0.5f, 0.4f)); return false; }
+    S.money -= R.cost;
+    S.research = r;
+    S.researchLeft = R.time;
+    notify(s, trf("Research started: %s", researchName(r, S.faction).c_str()), Color(0.6f, 0.85f, 1));
+    return true;
+}
+
+void Game::updateResearch(int s, float dt) {
+    Side& S = sd[s];
+    if (S.research < 0) return;
+    S.researchLeft -= dt;
+    if (S.researchLeft > 0) return;
+    int r = S.research;
+    S.research = -1;
+    S.researchLeft = 0;
+    S.researched |= 1u << r;
+    applyResearch(S.tech, r);
+    notify(s, trf("Research complete: %s", researchName(r, S.faction).c_str()), Color(0.6f, 0.85f, 1));
+}
+
+void Game::updateGrants() {
+    // on the waves' timetable, the same for both sides: money now, and the state funding grows
+    int n = sd[0].grants + 1;
+    if (time < GRANT_FIRST + GRANT_INTERVAL * (n - 1)) return;
+    int amount = 250 + 100 * n;
+    for (int s = 0; s < 2; s++) {
+        sd[s].grants = n;
+        sd[s].money += amount;
+        notify(s, trf("The ministry sends %d %s.", amount, currencyName(sd[s].faction)), Color(0.5f, 1, 0.5f));
+    }
 }
 
 // ============================================================ waves
@@ -986,7 +1154,7 @@ void Game::updateWaves(float dt) {
     // the enemy keeps to its own schedule: the next wave comes whether or not the last one is beaten
     float before = w.timer;
     w.timer -= dt;
-    if (before > 60 && w.timer <= 60) notify(tr("Intel: enemy attack in 1 minute!"), Color(1, 0.7f, 0.3f));
+    if (before > 60 && w.timer <= 60) notify(0, tr("Intel: enemy attack in 1 minute!"), Color(1, 0.7f, 0.3f));
     if (w.timer <= 0) {
         Front f;
         f.number = w.number;
@@ -997,7 +1165,7 @@ void Game::updateWaves(float dt) {
             else { f.queue.push_back({tInf, e}); tInf += frand(rng, 1.5f, 3.0f); }
         }
         w.fronts.push_back(f);
-        notify(trf("WAVE %d: The enemy is attacking!", w.number), Color(1, 0.35f, 0.3f));
+        notify(0, trf("WAVE %d: The enemy is attacking!", w.number), Color(1, 0.35f, 0.3f));
         w.number++;
         planWave();
     }
@@ -1030,9 +1198,12 @@ int Game::enemiesLeft() const {
 void Game::onWaveCleared(int n) {
     wavesSurvived = std::max(wavesSurvived, n);
     int reward = 250 + 100 * n;
-    money += reward;
-    notify(trf("Wave %d repelled! The ministry sends %d %s.", n, reward, currencyName(faction)), Color(0.5f, 1, 0.5f));
-    auto unlock = [&](const std::string& s) { notify(trf("New: %s", s.c_str()), Color(0.6f, 0.85f, 1)); };
+    Side& P = sd[0];
+    Tech& tech = P.tech;
+    Faction faction = P.faction;
+    P.money += reward;
+    notify(0, trf("Wave %d repelled! The ministry sends %d %s.", n, reward, currencyName(faction)), Color(0.5f, 1, 0.5f));
+    auto unlock = [&](const std::string& s) { notify(0, trf("New: %s", s.c_str()), Color(0.6f, 0.85f, 1)); };
     if (n == 1) { tech.halftrack = true; tech.gunTier = std::max(tech.gunTier, 2); unlock(trf("half-tracks, %s", gunName(2, faction))); }
     if (n == 2) { tech.medium = true; tech.torsion = true; unlock(tr("medium hull, torsion bar suspension")); }
     if (n == 3) { tech.gunTier = std::max(tech.gunTier, 3); tech.cast = true; unlock(trf("%s, cast turrets", gunName(3, faction))); }
@@ -1043,12 +1214,16 @@ void Game::onWaveCleared(int n) {
 
 // ============================================================ top level
 void Game::update(float dt) {
-    if (gameOver) return;
+    if (gameOver || paused) return;
     time += dt;
-    updateEconomy(dt);
-    updateTrain(dt);
+    int sides = versus ? 2 : 1;
+    for (int s = 0; s < sides; s++) updateEconomy(s, dt);
+    for (int s = 0; s < sides; s++) updateTrain(s, dt);
     updateFactory(dt);
-    updateWaves(dt);
+    if (versus) {
+        updateGrants();
+        for (int s = 0; s < 2; s++) updateResearch(s, dt);
+    } else updateWaves(dt);
     updateBattle(dt);
     updateTroops(dt);
     updateVisuals(dt);

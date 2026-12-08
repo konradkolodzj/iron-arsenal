@@ -26,12 +26,12 @@ float gunLength(int tier) { return GLEN[std::clamp(tier, 0, 5)]; }
 
 // ------------------------------------------------------------------ helpers
 static void litQuad(Iso& iso, const P3* w, const float* uv, Color c, int tex) {
-    P3 n = norm3(cross3(w[1] - w[0], w[2] - w[0]));
+    P3 n = iso.tn(norm3(cross3(w[1] - w[0], w[2] - w[0])));
     if (dot3(n, P3{1, 1, 1}) < 0) n = n * -1.0f;
     Color s = c * shadeFor(n);
     s.a = c.a;
     V2 p[4];
-    for (int i = 0; i < 4; i++) p[i] = iso.cam.toScreen(w[i].x, w[i].y, w[i].z);
+    for (int i = 0; i < 4; i++) p[i] = iso.S(w[i].x, w[i].y, w[i].z);
     iso.b.quadT(tex, p[0], p[1], p[2], p[3], uv, s);
 }
 

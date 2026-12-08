@@ -110,16 +110,16 @@ void chip(const char* label, SqItem it, const char* tip, Faction f, SquadDesign&
 void squadEditor(App& a) {
     Game& g = a.g;
     ImGuiIO& io = ImGui::GetIO();
-    if (g.squads.empty()) g.squads = defaultSquads(g.faction);
-    a.squadSel = std::clamp(a.squadSel, 0, (int)g.squads.size() - 1);
+    if (g.my().squads.empty()) g.my().squads = defaultSquads(g.my().faction);
+    a.squadSel = std::clamp(a.squadSel, 0, (int)g.my().squads.size() - 1);
     Q.msgT -= io.DeltaTime;
 
     // ---------------- left: squads and what can go into one
     ImGui::BeginChild("sqleft", ImVec2(ui(240), 0), ImGuiChildFlags_Borders);
     ImGui::TextDisabled("%s", tr("Squads"));
-    for (int i = 0; i < (int)g.squads.size(); i++) {
-        std::string l = g.squads[i].name + "##" + std::to_string(i);
-        bool bad = !squadProblem(g.squads[i]).empty();
+    for (int i = 0; i < (int)g.my().squads.size(); i++) {
+        std::string l = g.my().squads[i].name + "##" + std::to_string(i);
+        bool bad = !squadProblem(g.my().squads[i]).empty();
         ImGui::PushStyleColor(ImGuiCol_Text, bad ? ImVec4(0.75f, 0.55f, 0.5f, 1) : ImVec4(0.9f, 0.95f, 0.9f, 1));
         if (ImGui::Selectable(l.c_str(), a.squadSel == i)) a.squadSel = i;
         ImGui::PopStyleColor();
@@ -127,42 +127,42 @@ void squadEditor(App& a) {
     float bw = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     if (ImGui::Button(tr("+ New squad"), ImVec2(bw, 0))) {
         SquadDesign n;
-        n.name = trf("New squad %d", (int)g.squads.size() + 1);
-        g.squads.push_back(n);
-        a.squadSel = (int)g.squads.size() - 1;
+        n.name = trf("New squad %d", (int)g.my().squads.size() + 1);
+        g.my().squads.push_back(n);
+        a.squadSel = (int)g.my().squads.size() - 1;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("An empty squad: drag soldiers into the formation, then weapons onto them."));
     ImGui::SameLine();
     if (ImGui::Button(tr("Duplicate##sq"), ImVec2(bw, 0))) {
-        SquadDesign n = g.squads[a.squadSel];
+        SquadDesign n = g.my().squads[a.squadSel];
         n.name += " mod.";
-        g.squads.push_back(n);
-        a.squadSel = (int)g.squads.size() - 1;
+        g.my().squads.push_back(n);
+        a.squadSel = (int)g.my().squads.size() - 1;
     }
-    ImGui::BeginDisabled(g.squads.size() <= 1);
+    ImGui::BeginDisabled(g.my().squads.size() <= 1);
     if (ImGui::Button(tr("Delete squad"), ImVec2(-1, 0))) {
-        g.squads.erase(g.squads.begin() + a.squadSel);
+        a.deleteSquad(a.squadSel);
         a.squadSel = std::max(0, a.squadSel - 1);
     }
     ImGui::EndDisabled();
-    SquadDesign& sd = g.squads[std::clamp(a.squadSel, 0, (int)g.squads.size() - 1)];
+    SquadDesign& sd = g.my().squads[std::clamp(a.squadSel, 0, (int)g.my().squads.size() - 1)];
     ImGui::Separator();
     ImGui::TextDisabled("%s", tr("Palette: drag into the formation"));
     if (ImGui::CollapsingHeader(trw("Soldiers").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
-        chip(tr("Soldier with a rifle"), SqItem{0, W_RIFLE}, tr("A soldier with a rifle. Drop him where he should stand."), g.faction, sd);
-        chip(tr("Machine gunner"), SqItem{0, W_MG}, tr("A soldier carrying a machine gun."), g.faction, sd);
-        chip(tr("Anti-tank rifleman"), SqItem{0, W_ATRIFLE}, tr("A soldier carrying an anti-tank rifle."), g.faction, sd);
+        chip(tr("Soldier with a rifle"), SqItem{0, W_RIFLE}, tr("A soldier with a rifle. Drop him where he should stand."), g.my().faction, sd);
+        chip(tr("Machine gunner"), SqItem{0, W_MG}, tr("A soldier carrying a machine gun."), g.my().faction, sd);
+        chip(tr("Anti-tank rifleman"), SqItem{0, W_ATRIFLE}, tr("A soldier carrying an anti-tank rifle."), g.my().faction, sd);
     }
     if (ImGui::CollapsingHeader(trw("Weapons").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("%s", tr("Drop on a man to hand it to him"));
-        std::string tip = trf("%s: every man with one adds a fifth of a full squad's rifle fire. Cheap.", infWeaponName(W_RIFLE, g.faction));
-        chip(infWeaponName(W_RIFLE, g.faction), SqItem{1, W_RIFLE}, tip.c_str(), g.faction, sd);
+        std::string tip = trf("%s: every man with one adds a fifth of a full squad's rifle fire. Cheap.", infWeaponName(W_RIFLE, g.my().faction));
+        chip(infWeaponName(W_RIFLE, g.my().faction), SqItem{1, W_RIFLE}, tip.c_str(), g.my().faction, sd);
         tip = trf("%s: a stream of fire that pins and cuts down infantry. +40 to recruit, and an MG from the armory.\n"
-                  "If its gunner falls, a rifleman of the squad picks it up.", infWeaponName(W_MG, g.faction));
-        chip(infWeaponName(W_MG, g.faction), SqItem{1, W_MG}, tip.c_str(), g.faction, sd);
+                  "If its gunner falls, a rifleman of the squad picks it up.", infWeaponName(W_MG, g.my().faction));
+        chip(infWeaponName(W_MG, g.my().faction), SqItem{1, W_MG}, tip.c_str(), g.my().faction, sd);
         tip = trf("%s: punches through the thin armour of cars and light tanks. +30 to recruit.\n"
-                  "Several in one squad fire together.", infWeaponName(W_ATRIFLE, g.faction));
-        chip(infWeaponName(W_ATRIFLE, g.faction), SqItem{1, W_ATRIFLE}, tip.c_str(), g.faction, sd);
+                  "Several in one squad fire together.", infWeaponName(W_ATRIFLE, g.my().faction));
+        chip(infWeaponName(W_ATRIFLE, g.my().faction), SqItem{1, W_ATRIFLE}, tip.c_str(), g.my().faction, sd);
     }
     ImGui::EndChild();
     ImGui::SameLine();
@@ -227,7 +227,7 @@ void squadEditor(App& a) {
             SqItem it = *(const SqItem*)p->Data;
             if (it.kind == 1 && hov >= 0) {
                 sd.men[hov].weapon = it.weapon;
-                say(trf("He carries the %s now", infWeaponName(it.weapon, g.faction)), true);
+                say(trf("He carries the %s now", infWeaponName(it.weapon, g.my().faction)), true);
             } else if (sd.men.size() >= 10) say(tr("At most 10 men in a squad"), false);
             else {
                 float x = std::clamp(snapq(mx), X0, X1), y = std::clamp(snapq(my), Y0, Y1);
@@ -268,7 +268,7 @@ void squadEditor(App& a) {
     }
     if (hovered && hov >= 0 && !carrying && Q.drag < 0)
         ImGui::SetTooltip(tr("%s (%s)\nDrag to move him, right-click to take him out.\nDrop a weapon on him to swap his."), roleName(sd.men[hov].weapon),
-                          infWeaponName(sd.men[hov].weapon, g.faction));
+                          infWeaponName(sd.men[hov].weapon, g.my().faction));
     if (sd.men.empty()) {
         const char* t = tr("Drag soldiers here from the palette");
         ImVec2 ts = ImGui::CalcTextSize(t);
@@ -288,13 +288,13 @@ void squadEditor(App& a) {
     int n[4] = {};
     for (auto& m : sd.men) n[std::clamp(m.weapon, 0, 3)]++;
     ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "%s", tr("Recruiting one"));
-    ImGui::Text("%d %s", squadMoney(sd), currencyName(g.faction));
+    ImGui::Text("%d %s", squadMoney(sd), currencyName(g.my().faction));
     ItemCounts need{};
     squadItems(sd, need);
     for (int k = 1; k < I_COUNT; k++)
         if (need[k] > 0) {
-            bool ok = g.stock[k] >= need[k];
-            ImGui::TextColored(ok ? ImVec4(0.85f, 0.9f, 0.85f, 1) : ImVec4(1, 0.6f, 0.45f, 1), tr("%d x %s  (armory: %d)"), need[k], itemName(k, g.faction), g.stock[k]);
+            bool ok = g.my().stock[k] >= need[k];
+            ImGui::TextColored(ok ? ImVec4(0.85f, 0.9f, 0.85f, 1) : ImVec4(1, 0.6f, 0.45f, 1), tr("%d x %s  (armory: %d)"), need[k], itemName(k, g.my().faction), g.my().stock[k]);
         }
     ImGui::Spacing();
     ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "%s", tr("In battle"));

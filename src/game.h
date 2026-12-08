@@ -8,10 +8,13 @@
 
 #include "defs.h"
 
-constexpr int MAP_W = 112;
+// map width: 112 in single player; a versus map is wider, with a factory at each end (Game::init sets it)
+extern int MAP_W;
+constexpr int MAP_W_SP = 112;
+constexpr int MAP_W_VS = 160;
 constexpr int MAP_H = 52;
 constexpr int RAIL_X = 0;        // rail occupies columns 0..1
-constexpr int FRONT_X = 48;      // x >= FRONT_X is the battlefield
+constexpr int FRONT_X = 48;      // x >= FRONT_X is the battlefield (side 1 of a versus game: mirrored, see Game::sideX)
 constexpr int HQ_X = 43, HQ_Y = 24;
 constexpr float BELT_SPEED = 2.0f;   // tiles / s
 constexpr float BELT_SPACING = 0.25f;
@@ -21,6 +24,8 @@ constexpr int PLATFORM_CAP = 200;
 extern const int DX[4];
 extern const int DY[4];
 
+struct Cmd;
+
 struct BeltItem {
     Item item;
     float pos; // 0..1 along the belt direction
@@ -29,6 +34,7 @@ struct BeltItem {
 struct Building {
     bool alive = true;
     BType type = B_NONE;
+    int owner = 0;        // the side it belongs to (always 0 in single player)
     int x = 0, y = 0, w = 1, h = 1;
     int dir = 0;
     float hp = 1;
@@ -99,7 +105,7 @@ enum { DC_ROCK = 6, DC_STUMP = 7, DC_RUIN = 9, DC_HEDGE = 10, DC_ROAD = 12 };
 struct Unit {
     int id = 0;
     bool alive = true;
-    int team = 0; // 0 = player, 1 = enemy
+    int team = 0; // the side: 0 = player, 1 = enemy (single player: the computer's waves; versus: the other player)
     UKind kind = UK_INF;
     std::string name;
     float x = 0, y = 0;
@@ -211,12 +217,24 @@ struct WaveState {
 
 enum Speed { SPD_PAUSE = 0, SPD_1 = 1, SPD_2 = 2, SPD_4 = 4 };
 
-struct Game {
-    Faction faction = F_GERMANY;
-    Faction enemyFaction = F_USSR;
-    std::mt19937 rng{1234};
+// versus games: technology is researched with money (in single player it comes with the waves beaten)
+enum ResearchId { RS_HALFTRACK, RS_GUN2, RS_MEDIUM, RS_GUN3, RS_GUN4, RS_HEAVY, RS_GUN5, RS_COUNT };
+struct ResearchDef {
+    const char* name;  // English (N_), "%s" = the gun's name in the side's own army
+    int gunTier;       // the gun it brings (0 none)
+    int cost;
+    float time;        // seconds
+    int needs;         // research that must be finished first (-1 none)
+};
+extern const ResearchDef RESEARCH[RS_COUNT];
+void applyResearch(Tech& t, int r);
+std::string researchName(int r, Faction f); // in the player's language, with the side's own gun name
+constexpr float GRANT_FIRST = 420, GRANT_INTERVAL = 330; // versus: when the ministry sends money (the waves' timing)
 
-    float time = 0;
+// One player's war effort: the factory's money and stock, the designs, the trains. Single player: side 0 is
+// the player, side 1 the computer's waves (only its faction is used). Versus: one side per player.
+struct Side {
+    Faction faction = F_GERMANY;
     int money = 2500;
     float moneyAcc = 0;
     int workers = 12;
@@ -228,29 +246,48 @@ struct Game {
     int vehiclesBuilt = 0;
     std::vector<Design> designs;
     std::vector<SquadDesign> squads; // infantry squads designed in the bureau (recruited in the armory)
+    Train train;
+    std::vector<std::pair<Item, int>> trainOrder; // what to order (item, wagons)
+    bool trainRepeat = false;
+    float trainRetry = 0;
+    bool trainWarned = false;
+    float rallyX = 52.5f, rallyY = 26.5f;
+    // versus
+    int research = -1;         // the research under way (ResearchId), -1 none
+    float researchLeft = 0;    // its seconds to go
+    unsigned researched = 0;   // a bit per ResearchId finished
+    int grants = 0;            // ministry allocations received so far (the state funding grows with each)
+    std::deque<Message> log;   // what this side's player is told
+};
+
+struct Game {
+    std::mt19937 rng{1234};
+
+    float time = 0;
+    bool versus = false;  // two players on one map; the two computers run the same simulation step by step
+    int me = 0;           // the side this computer's player commands. The simulation never reads it (or the two copies would differ)
+    Side sd[2];
+    Side& my() { return sd[me]; }
+    const Side& my() const { return sd[me]; }
+    Side& foe() { return sd[1 - me]; }
+    const Side& foe() const { return sd[1 - me]; }
 
     std::vector<Building> buildings;
     std::vector<int> grid;     // building index per tile or -1
     std::vector<Unit> units;
     int nextUnitId = 1;
 
-    Train train;
-    std::vector<std::pair<Item, int>> trainOrder; // what to order (item, wagons)
-    bool trainRepeat = false;
-    float trainRetry = 0;
-    bool trainWarned = false;
-
     WaveState wave;
     bool gameOver = false;
+    int winner = -1;           // versus: the side that took the other's HQ
+    bool paused = false;       // versus: a player paused the game (both simulations wait)
     bool victory = false;
     bool victoryShown = false;
     int wavesSurvived = 0;
-    float rallyX = 52.5f, rallyY = 26.5f;
 
     std::vector<Tracer> tracers;
     std::vector<Boom> booms;
     std::vector<FloatText> ftexts;
-    std::deque<Message> log;
     std::vector<uint8_t> decor; // per-tile ground decoration
     std::vector<Puff> puffs;
     std::vector<Wreck> wrecks;
@@ -273,21 +310,33 @@ struct Game {
 
     // ---- setup
     void init(Faction f, unsigned seed = 0); // seed 0: a random battlefield
+    // a versus game: side 0 plays faction f0 (the other side the other faction), both computers pass the same seed
+    void initVersus(Faction f0, unsigned seed);
+    // versus: side 1's half of the map is side 0's turned half way round its centre, so both players get the same ground.
+    // These turn a point (or a tile rectangle, or a direction) between side s's own view and the map; each is its own inverse.
+    float sideX(int s, float x) const { return s == 0 ? x : MAP_W - x; }
+    float sideY(int s, float y) const { return s == 0 ? y : MAP_H - y; }
+    int sideTX(int s, int x, int w = 1) const { return s == 0 ? x : MAP_W - x - w; }
+    int sideTY(int s, int y, int h = 1) const { return s == 0 ? y : MAP_H - y - h; }
+    static int sideDir(int s, int d) { return s == 0 ? d : (d + 2) % 4; }
+    float sideFacing(int s) const { return s == 0 ? 0.0f : PI_F; } // towards the enemy
     // ---- queries
     bool inMap(int x, int y) const { return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H; }
     int at(int x, int y) const { return inMap(x, y) ? grid[y * MAP_W + x] : -1; }
     Building* bAt(int x, int y) { int i = at(x, y); return i >= 0 ? &buildings[i] : nullptr; }
-    int workersNeeded() const;
-    float workEff() const;
-    int incomePerMin() const;
-    int upkeepPerMin() const;
-    int menCount() const;
+    int workersNeeded(int s = 0) const;
+    float workEff(int s = 0) const;
+    int incomePerMin(int s = 0) const;
+    int upkeepPerMin(int s = 0) const;
+    int menCount(int s = 0) const;
     Unit* unitById(int id);
+    int unitIndex(int id) const; // -1 if gone
+    int hqIndex(int s) const;    // -1 if it has fallen
     // ---- building
-    bool canPlace(BType t, int x, int y, int dir, std::string* why = nullptr) const;
-    int place(BType t, int x, int y, int dir, bool free = false);
+    bool canPlace(BType t, int x, int y, int dir, std::string* why = nullptr, int s = 0) const;
+    int place(BType t, int x, int y, int dir, bool free = false, int s = 0);
     void demolish(int idx, bool refund);
-    void notify(const std::string& s, Color c = Color(1, 1, 1));
+    void notify(int s, const std::string& text, Color c = Color(1, 1, 1)); // tell side s's player
     // ---- factory
     bool accepts(const Building& b, Item it) const;
     void insertItem(Building& b, Item it);
@@ -306,34 +355,38 @@ struct Game {
     void updateInserter(int idx, float dt);
     void outputMachine(int idx);
     // ---- trains & economy
-    int trainOrderCost() const;
-    bool orderTrain(bool quiet = false);
-    void updateTrain(float dt);
-    void updateEconomy(float dt);
+    int trainOrderCost(int s = 0) const;
+    bool orderTrain(bool quiet = false, int s = 0);
+    void updateTrain(int s, float dt);
+    void updateEconomy(int s, float dt);
+    void updateResearch(int s, float dt);
+    bool startResearch(int s, int r);
     // ---- recruitment
-    bool recruit(int what); // squad design `what` (at the start: 0 rifle squad, 1 MG team, 2 AT rifle team)
-    bool buyTruck();
+    bool recruit(int what, int s = 0); // squad design `what` (at the start: 0 rifle squad, 1 MG team, 2 AT rifle team)
+    bool buyTruck(int s = 0);
+    bool deleteDesign(int s, int idx); // assembly halls that built it stop, the others keep theirs
     // ---- waves & battle
     void planWave();
     void updateWaves(float dt);
     void spawnEnemy(int type, int waveNum = 0);
     int enemiesLeft() const;
-    Unit& spawnPlayerInfantry(int what);
-    Unit& spawnSquad(const SquadDesign& sd);  // a squad as designed: each man with his weapon at his place
+    Unit& spawnPlayerInfantry(int what, int s = 0);
+    Unit& spawnSquad(const SquadDesign& sd, int s = 0);  // a squad as designed: each man with his weapon at his place
     void refreshSquadWeapons(Unit& u);         // w1..w3 from what the men carry
     float infScale(const Unit& u, WeaponId w) const; // how much of a full squad's fire this weapon puts out
-    void spawnVehicle(const Design& d, float x, float y);
+    void spawnVehicle(const Design& d, float x, float y, int s = 0);
     void updateBattle(float dt);
     void fire(Unit& u, WeaponId w, Unit* tgt, int bIdx);
     void damageUnit(Unit& t, const Unit& src, WeaponId w);
     void killUnit(Unit& t, const std::string& why);
     void updateTroops(float dt);
-    void genBattlefield();
+    void genBattlefield(int genW); // over columns 0..genW-1 (a versus game: one half, then turned round)
+    void buildCover();             // coverStatic from the props on the battlefield
     // ---- infantry orders (Call to Arms style)
     void gatherCover(std::vector<CoverObj>& out) const;  // static cover + wrecks + foxholes
     void clearOrder(Unit& u);
     bool orderDig(int ui);                                // dig foxholes where the squad stands
-    int orderCover(const std::vector<int>& uis, float px, float py, float radius); // men placed in cover
+    int orderCover(const std::vector<int>& uis, float px, float py, float radius); // men placed in cover (units of one side)
     bool takeCover(int ui);                               // cover near the squad, or go prone
     float protection(const Unit& t, float sx, float sy) const; // 0..1: share of shots stopped by cover
     bool hidden(const Unit& o) const;                     // concealed: spotted only at about half range
@@ -345,6 +398,11 @@ struct Game {
     void crewCasualty(Unit& t, int partIdx);
     void refreshCrew(Unit& t);
     void onWaveCleared(int n);
+    void updateGrants();     // versus: the ministry's money and the growing state funding
+    // ---- players' orders (cmd.cpp)
+    void exec(const Cmd& c);
+    void moveOrder(int s, const std::vector<int>& units, float px, float py, bool faced, float ang, bool plain);
+    float moveFacing(const std::vector<int>& sel, float px, float py, bool faced, float ang) const;
     // ---- top-level
     void update(float dt);
 };

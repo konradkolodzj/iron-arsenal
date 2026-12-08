@@ -27,12 +27,12 @@ static bool inTrench(const Game& g, float x, float y) {
     return i >= 0 && g.buildings[i].type == B_TRENCH;
 }
 
-Unit& Game::spawnPlayerInfantry(int what) {
+Unit& Game::spawnPlayerInfantry(int what, int s) {
     Unit u;
     u.id = nextUnitId++;
-    u.team = 0;
+    u.team = s;
     u.kind = UK_INF;
-    bool de = faction == F_GERMANY;
+    bool de = sd[s].faction == F_GERMANY;
     if (what == 0) {
         u.name = de ? tr("Grenadier squad") : tr("Rifle squad");
         u.men = u.maxMen = 5; u.w1 = W_RIFLE; u.size = 0.8f;
@@ -45,20 +45,23 @@ Unit& Game::spawnPlayerInfantry(int what) {
     }
     u.hp = u.maxHp = u.men * 10.0f;
     u.speed = 0.6f;
-    u.x = HQ_X + 3.6f;
-    u.y = HQ_Y + 1.5f + frand(rng, -1, 1);
+    // (worked out as the side sees the map: the HQ door to the east, the rows behind the rally point to the west)
+    u.x = sideX(s, HQ_X + 3.6f);
+    u.y = sideY(s, HQ_Y + 1.5f + frand(rng, -1, 1));
+    u.facing = u.turret = sideFacing(s);
     u.hasMove = true;
     // each squad gets its own place around the rally point (5 abreast, rows behind), so they don't bunch up
     int k = 0;
-    for (auto& o : units) if (o.alive && o.team == 0 && o.kind == UK_INF) k++;
-    u.mx = std::clamp(rallyX - (k / 5 % 4) * 2.0f + frand(rng, -0.4f, 0.4f), 0.5f, MAP_W - 0.5f);
-    u.my = std::clamp(rallyY + (k % 5 - 2) * 3.4f + frand(rng, -0.5f, 0.5f), 0.5f, MAP_H - 0.5f);
+    for (auto& o : units) if (o.alive && o.team == s && o.kind == UK_INF) k++;
+    float rx = sideX(s, sd[s].rallyX), ry = sideY(s, sd[s].rallyY);
+    u.mx = sideX(s, std::clamp(rx - (k / 5 % 4) * 2.0f + frand(rng, -0.4f, 0.4f), 0.5f, MAP_W - 0.5f));
+    u.my = sideY(s, std::clamp(ry + (k % 5 - 2) * 3.4f + frand(rng, -0.5f, 0.5f), 0.5f, MAP_H - 0.5f));
     units.push_back(u);
     return units.back();
 }
 
-Unit& Game::spawnSquad(const SquadDesign& sd) {
-    Unit& u = spawnPlayerInfantry(0); // its place at the rally point, its pace
+Unit& Game::spawnSquad(const SquadDesign& sd, int s) {
+    Unit& u = spawnPlayerInfantry(0, s); // its place at the rally point, its pace
     u.name = sd.name;
     u.designed = true;
     u.men = u.maxMen = std::max(1, (int)sd.men.size());
@@ -100,11 +103,12 @@ float Game::infScale(const Unit& u, WeaponId w) const {
     return 1.0f;                       // AT rifles fire a shot each
 }
 
-void Game::spawnVehicle(const Design& d, float x, float y) {
-    DesignStats s = computeStats(d, tech, faction);
+void Game::spawnVehicle(const Design& d, float x, float y, int side) {
+    Side& S = sd[side];
+    DesignStats s = computeStats(d, S.tech, S.faction);
     Unit u;
     u.id = nextUnitId++;
-    u.team = 0;
+    u.team = side;
     u.name = d.name;
     u.kind = d.kind == DK_ATGUN ? UK_ATGUN : UK_VEHICLE;
     u.dk = d.kind;
@@ -144,14 +148,14 @@ void Game::spawnVehicle(const Design& d, float x, float y) {
         refreshCrew(u);
     }
     if (u.kind == UK_ATGUN) {
-        if (trucksUsed < trucks) { trucksUsed++; u.towed = true; u.speed = 1.1f; }
+        if (S.trucksUsed < S.trucks) { S.trucksUsed++; u.towed = true; u.speed = 1.1f; }
         else u.speed = 0.25f;
     }
-    u.facing = 0;
-    u.turret = 0;
+    u.facing = sideFacing(side);
+    u.turret = u.facing;
     u.hasMove = true;
-    u.mx = rallyX + frand(rng, -1.5f, 2.5f);
-    u.my = rallyY + frand(rng, -3.0f, 3.0f);
+    u.mx = sideX(side, sideX(side, S.rallyX) + frand(rng, -1.5f, 2.5f));
+    u.my = sideY(side, sideY(side, S.rallyY) + frand(rng, -3.0f, 3.0f));
     units.push_back(u);
 }
 
@@ -162,6 +166,7 @@ void Game::spawnEnemy(int type, int waveNum) {
     u.team = 1;
     u.enemyType = type;
     u.wave = waveNum;
+    const Faction enemyFaction = sd[1].faction;
     u.name = enemyName(type, enemyFaction);
     u.kind = e.vehicle ? UK_VEHICLE : UK_INF;
     u.men = u.maxMen = e.men;
@@ -222,7 +227,7 @@ void Game::refreshCrew(Unit& u) {
     u.gunOut = !gnr;
     u.reloadK = (!ldr && u.gunTier >= 2) ? 1.7f : 1.0f;
     if (ready) u.reloadK *= 0.85f;
-    if (u.mgParts > 0 && u.team == 0) {
+    if (u.mgParts > 0) {
         // placed machine guns: each one that is intact and has a living crewman within reach fires
         auto hx = [&](const VPart& p, float x) { return x + (p.turret ? u.shape.tx : 0.0f); };
         std::vector<bool> busy(u.parts.size(), false);
@@ -279,7 +284,7 @@ void Game::killUnit(Unit& t, const std::string& why) {
     t.hp = 0;
     t.alive = false;
     if (t.kind == UK_INF) {
-        int fac = t.team == 0 ? faction : enemyFaction;
+        int fac = sd[t.team].faction;
         for (auto& m : t.troops) fallen.push_back({m.x, m.y, m.facing + hash01(t.id, (int)fallen.size()) * 2 - 1, 0, fac, t.designed && m.weapon ? (WeaponId)m.weapon : t.w1});
         t.troops.clear();
     }
@@ -293,8 +298,8 @@ void Game::killUnit(Unit& t, const std::string& why) {
     } else {
         ftexts.push_back({t.x, t.y, 1.6f, t.kind == UK_ATGUN ? tr("Gun knocked out") : tr("Squad lost"), Color(1, 0.5f, 0.4f)});
     }
-    if (t.team == 0 && t.towed) trucksUsed = std::max(0, trucksUsed - 1);
-    if (t.team == 0) notify(t.cargo > 0 ? trf("%s lost with its passengers.", t.name.c_str()) : trf("%s lost.", t.name.c_str()), Color(1, 0.55f, 0.45f));
+    if (t.towed) sd[t.team].trucksUsed = std::max(0, sd[t.team].trucksUsed - 1);
+    if (t.team == 0 || versus) notify(t.team, t.cargo > 0 ? trf("%s lost with its passengers.", t.name.c_str()) : trf("%s lost.", t.name.c_str()), Color(1, 0.55f, 0.45f));
 }
 
 static float boxDist(const VPart& b, float x, float y, float z) {
@@ -676,8 +681,10 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
             booms.push_back({tx, ty, 1.2f, 2.2f});
             if (b.type == B_HQ) {
                 gameOver = true;
-                notify(tr("The headquarters has fallen."), Color(1, 0.2f, 0.2f));
-            } else notify(trf("%s destroyed by enemy fire!", tr(BDEFS[b.type].name)), Color(1, 0.4f, 0.3f));
+                winner = 1 - b.owner;
+                notify(b.owner, tr("The headquarters has fallen."), Color(1, 0.2f, 0.2f));
+                if (versus) notify(1 - b.owner, tr("The enemy headquarters has fallen!"), Color(0.5f, 1, 0.5f));
+            } else notify(b.owner, trf("%s destroyed by enemy fire!", tr(BDEFS[b.type].name)), Color(1, 0.4f, 0.3f));
             demolish(bIdx, false);
         }
     }
@@ -685,7 +692,7 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
 
 void Game::updateBattle(float dt) {
     const float hqx = HQ_X + 1.5f, hqy = HQ_Y + 1.5f;
-    struct Dismount { float x, y; int men; };
+    struct Dismount { float x, y; int men, team; };
     std::vector<Dismount> dismounts;
     for (auto& u : units) {
         if (!u.alive) continue;
@@ -699,8 +706,8 @@ void Game::updateBattle(float dt) {
             if (u.hp <= 0) { killUnit(u, N_("Burned out!")); continue; }
         }
         // mechanised infantry gets out once the vehicle reaches its position
-        if (u.team == 0 && u.cargo > 0 && !u.hasMove && u.kind == UK_VEHICLE) {
-            dismounts.push_back({u.x - std::cos(u.facing) * 0.9f, u.y - std::sin(u.facing) * 0.9f, u.cargo});
+        if (u.cargo > 0 && !u.hasMove && u.kind == UK_VEHICLE) {
+            dismounts.push_back({u.x - std::cos(u.facing) * 0.9f, u.y - std::sin(u.facing) * 0.9f, u.cargo, u.team});
             u.cargo = 0;
             u.parts.erase(std::remove_if(u.parts.begin(), u.parts.end(), [](const VPart& p) { return p.type == PA_PASSENGER; }), u.parts.end());
             int n = 0;
@@ -741,12 +748,12 @@ void Game::updateBattle(float dt) {
             }
             u.target = best;
             u.targetB = -1;
-            if (best < 0 && u.team == 1) {
+            if (best < 0 && (u.team == 1 || versus)) {
                 // enemies shoot up the factory when nothing else is in reach
                 float bd = 1e9f;
                 for (int i = 0; i < (int)buildings.size(); i++) {
                     const Building& b = buildings[i];
-                    if (!b.alive || b.type == B_TRENCH) continue;
+                    if (!b.alive || b.type == B_TRENCH || b.owner == u.team) continue;
                     float cx = std::clamp(u.x, (float)b.x, (float)(b.x + b.w));
                     float cy = std::clamp(u.y, (float)b.y, (float)(b.y + b.h));
                     float d = std::hypot(cx - u.x, cy - u.y);
@@ -771,7 +778,7 @@ void Game::updateBattle(float dt) {
         // ---- movement
         float gx = 0, gy = 0;
         bool wantMove = false;
-        if (u.team == 0) {
+        if (u.team == 0 || versus) { // commanded by a player (the computer's waves march on the HQ)
             if (u.hasMove) { gx = u.mx; gy = u.my; wantMove = true; u.hasPost = false; }
             else {
                 if (!u.hasPost) { u.hasPost = true; u.postX = u.x; u.postY = u.y; }
@@ -895,13 +902,13 @@ void Game::updateBattle(float dt) {
     }
 
     for (auto& d : dismounts) {
-        Unit& s = spawnPlayerInfantry(0);
-        s.name = faction == F_GERMANY ? tr("Panzergrenadiers") : tr("Motor rifle squad");
+        Unit& s = spawnPlayerInfantry(0, d.team);
+        s.name = sd[d.team].faction == F_GERMANY ? tr("Panzergrenadiers") : tr("Motor rifle squad");
         s.men = s.maxMen = d.men;
         s.hp = s.maxHp = d.men * 10.0f;
         s.x = d.x; s.y = d.y;
         s.hasMove = false;
-        notify(trf("%s dismounted.", s.name.c_str()), Color(0.7f, 0.9f, 0.7f));
+        notify(d.team, trf("%s dismounted.", s.name.c_str()), Color(0.7f, 0.9f, 0.7f));
     }
     // ---- light separation so units don't stack
     for (size_t i = 0; i < units.size(); i++) {
@@ -946,7 +953,7 @@ void Game::updateTroops(float dt) {
     std::vector<Soldier*> all;
     for (auto& u : units) {
         if (!u.alive || u.kind != UK_INF) continue;
-        int fac = u.team == 0 ? faction : enemyFaction;
+        int fac = sd[u.team].faction;
         // casualties: a man falls where he stands; reinforcements appear at the squad
         while ((int)u.troops.size() > u.men && !u.troops.empty()) {
             int i = u.troops.size() > 1 ? 1 + (int)(hash01(u.id, u.men * 7 + 1) * (u.troops.size() - 1)) % (int)(u.troops.size() - 1) : 0;
@@ -1033,7 +1040,7 @@ void Game::updateTroops(float dt) {
 bool Game::splitSquad(int ui) {
     if (ui < 0 || ui >= (int)units.size()) return false;
     Unit& u = units[ui];
-    if (!u.alive || u.kind != UK_INF || u.team != 0 || u.w1 != W_RIFLE || u.men < 2) return false;
+    if (!u.alive || u.kind != UK_INF || u.w1 != W_RIFLE || u.men < 2) return false;
     clearOrder(u);
     int k = u.men / 2;
     float per = u.maxHp / std::max(1, u.maxMen);
@@ -1068,7 +1075,8 @@ bool Game::splitSquad(int ui) {
 bool Game::mergeSquads(std::vector<int> idx) {
     std::vector<int> ok;
     for (int i : idx)
-        if (i >= 0 && i < (int)units.size() && units[i].alive && units[i].team == 0 && units[i].kind == UK_INF && units[i].w1 == W_RIFLE) ok.push_back(i);
+        if (i >= 0 && i < (int)units.size() && units[i].alive && units[i].kind == UK_INF && units[i].w1 == W_RIFLE &&
+            (ok.empty() || units[i].team == units[ok[0]].team)) ok.push_back(i);
     if (ok.size() < 2) return false;
     Unit& a = units[ok[0]];
     clearOrder(a);
@@ -1115,7 +1123,7 @@ void Game::clearOrder(Unit& u) {
 bool Game::orderDig(int ui) {
     if (ui < 0 || ui >= (int)units.size()) return false;
     Unit& u = units[ui];
-    if (!u.alive || u.kind != UK_INF || u.team != 0 || u.troops.empty()) return false;
+    if (!u.alive || u.kind != UK_INF || u.troops.empty()) return false;
     if (inTrench(*this, u.x, u.y)) return false;
     clearOrder(u);
     u.order = ORD_DIG;
@@ -1143,10 +1151,12 @@ bool Game::orderDig(int ui) {
 int Game::orderCover(const std::vector<int>& uis, float px, float py, float radius) {
     std::vector<CoverObj> objs;
     gatherCover(objs);
-    // where the enemy is: the nearest enemy to the spot, else the east
-    float tx = 1, ty = 0, best = 1e9f;
+    // where the enemy is: the nearest enemy to the spot, else straight ahead (east for side 0)
+    int side = 0;
+    for (int ui : uis) if (ui >= 0 && ui < (int)units.size()) { side = units[ui].team; break; }
+    float tx = side == 0 ? 1.0f : -1.0f, ty = 0, best = 1e9f;
     for (auto& e : units) {
-        if (!e.alive || e.team != 1) continue;
+        if (!e.alive || e.team == side) continue;
         float d = std::hypot(e.x - px, e.y - py);
         if (d < best && d > 0.5f) { best = d; tx = (e.x - px) / d; ty = (e.y - py) / d; }
     }
@@ -1165,7 +1175,7 @@ int Game::orderCover(const std::vector<int>& uis, float px, float py, float radi
     for (int ui : uis) {
         if (ui < 0 || ui >= (int)units.size()) continue;
         Unit& u = units[ui];
-        if (!u.alive || u.kind != UK_INF || u.team != 0) continue;
+        if (!u.alive || u.kind != UK_INF || u.team != side) continue;
         clearOrder(u);
         int got = 0, left = 0;
         float sx = 0, sy = 0;
@@ -1204,7 +1214,7 @@ int Game::orderCover(const std::vector<int>& uis, float px, float py, float radi
 bool Game::takeCover(int ui) {
     if (ui < 0 || ui >= (int)units.size()) return false;
     Unit& u = units[ui];
-    if (!u.alive || u.kind != UK_INF || u.team != 0) return false;
+    if (!u.alive || u.kind != UK_INF) return false;
     if (orderCover({ui}, u.x, u.y, 4.5f) > 0) return true;
     clearOrder(u); // nothing to hide behind: hit the dirt
     u.order = ORD_PRONE;

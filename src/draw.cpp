@@ -55,6 +55,27 @@ static Color groundTint(float x, float y, bool grass) {
     return Color(k, k, k * 0.98f);
 }
 
+static const int CS_R = 128, CS_CELL = 4, CS_FIELD = 16;
+// versus: a map column as its owner sees it (side 1's half is side 0's turned round), and where the road runs
+static int localX(const Game& g, int x) { return g.versus && x >= MAP_W / 2 ? MAP_W - 1 - x : x; }
+static float roadEnd(const App& a) {
+    if (a.g.versus) return MAP_W - FRONT_X + 1.5f; // from one front line to the other
+    return a.cam.persp ? MAP_W + (float)CS_R : (float)MAP_W; // out to the horizon in the east
+}
+static bool nearRoad(const App& a, float x, float y, float d) {
+    return x > FRONT_X - 2 && x < roadEnd(a) + 0.5f && std::fabs(y - a.g.roadY(x)) < d;
+}
+// every side's train (versus: side 1's runs on its own railway, its model turned round the middle of the map)
+static void drawTrains(const Game& g, Iso& iso) {
+    for (int s = 0; s < (g.versus ? 2 : 1); s++) {
+        iso.turn = s == 1;
+        iso.turnX = MAP_W * 0.5f;
+        iso.turnY = MAP_H * 0.5f;
+        drawTrainModel(iso, g.sd[s].train);
+    }
+    iso.turn = false;
+}
+
 static void drawGround(App& a, Iso& iso) {
     Game& g = a.g;
     float m = 90 * a.cam.zoom + 40;
@@ -64,7 +85,8 @@ static void drawGround(App& a, Iso& iso) {
             if (!onScreen(a.cam, c, m)) continue;
             int bi = g.at(x, y);
             if (bi >= 0 && g.buildings[bi].type == B_TRENCH) continue; // the trench pit replaces the ground
-            int tex = x < 2 ? TX_GRAVEL : (x < FRONT_X ? TX_YARD : TX_GRASS);
+            int lx = localX(g, x);
+            int tex = lx < 2 ? TX_GRAVEL : (lx < FRONT_X ? TX_YARD : TX_GRASS);
             bool grass = tex == TX_GRASS;
             float s = tex == TX_GRAVEL ? 0.5f : 0.25f;
             float x0 = (float)x, y0 = (float)y, x1 = x + 1.0f, y1 = y + 1.0f;
@@ -78,9 +100,13 @@ static void drawGround(App& a, Iso& iso) {
     float yMin = std::min(std::min(top.y, bot.y), std::min(l.y, r.y)) - 3, yMax = std::max(std::max(top.y, bot.y), std::max(l.y, r.y)) + 3;
     yMin = std::max(yMin, -30.0f);
     yMax = std::min(yMax, MAP_H + 30.0f);
-    if (yMax > yMin) {
+    for (int s = 0; s < (g.versus ? 2 : 1) && yMax > yMin; s++) {
         Xf w0(0, 0, 0, 0);
-        for (float y = std::floor(yMin / 4) * 4; y < yMax; y += 4) {
+        iso.turn = s == 1; // side 1's railway: side 0's turned round the middle of the map
+        iso.turnX = MAP_W * 0.5f;
+        iso.turnY = MAP_H * 0.5f;
+        float ya = s ? MAP_H - yMax : yMin, yb = s ? MAP_H - yMin : yMax;
+        for (float y = std::floor(ya / 4) * 4; y < yb; y += 4) {
             iso.boxT(0.12f, y, 1.88f, y + 4, 0, 0.06f, Color(0.8f, 0.78f, 0.75f), TX_GRAVEL, Color(0.85f, 0.83f, 0.8f), TX_GRAVEL);
             for (int k = 0; k < 8; k++) {
                 float sy = y + k * 0.5f + 0.16f;
@@ -93,6 +119,7 @@ static void drawGround(App& a, Iso& iso) {
             }
         }
     }
+    iso.turn = false;
 }
 
 // soft decals over the ground (translucent pass): the mud strip along the front, craters and scorch
@@ -100,13 +127,19 @@ static void drawGroundDecals(App& a, Iso& iso) {
     Game& g = a.g;
     float m = 90 * a.cam.zoom + 40;
     // mud churned up along the front line, fading out both ways
+    std::vector<int> mudX; // the columns either side of the front line (versus: both front lines)
+    for (int x = FRONT_X - 3; x < FRONT_X + 4; x++) {
+        mudX.push_back(x);
+        if (g.versus) mudX.push_back(MAP_W - 1 - x);
+    }
     for (int y = 0; y < MAP_H; y++)
-        for (int x = FRONT_X - 3; x < FRONT_X + 4; x++) {
+        for (int x : mudX) {
             if (!onScreen(a.cam, a.cam.toScreen(x + 0.5f, y + 0.5f), m)) continue;
             int bi = g.at(x, y);
             if (bi >= 0 && g.buildings[bi].type == B_TRENCH) continue;
+            float front = x < MAP_W / 2 ? (float)FRONT_X : (float)(MAP_W - FRONT_X);
             auto alpha = [&](float gx, float gy) {
-                float d = std::fabs(gx - FRONT_X) / 3.5f;
+                float d = std::fabs(gx - front) / 3.5f;
                 float n = vnoise(gx * 0.6f, gy * 0.6f);
                 return std::clamp((1 - d) * (0.55f + 0.6f * n), 0.0f, 0.9f);
             };
@@ -249,7 +282,7 @@ static void drawGrassBlades(App& a, Iso& iso) {
             uint8_t d = g.decor[y * MAP_W + x];
             if (d == 1 || d == 3 || d == DC_ROAD || d == DC_RUIN || d == DC_HEDGE) continue;
             if (g.at(x, y) >= 0) continue;
-            bool field = x >= FRONT_X;
+            bool field = localX(g, x) >= FRONT_X;
             float hn = hash2(x * 3 + 1, y * 5 + 2);
             int n = field ? 2 + (int)(hn * 3.99f) : (hn < 0.3f ? 1 : 0); // tufts on this tile (the factory yard is mostly bare)
             n = (int)std::ceil(n * lod - 0.01f);
@@ -290,7 +323,6 @@ static void drawGrassBlades(App& a, Iso& iso) {
 
 // ------------------------------------------------------------------ sky and the countryside around the map
 static const Color HAZE(0.70f, 0.74f, 0.72f);
-static const int CS_R = 128, CS_CELL = 4, CS_FIELD = 16;
 static int s_fieldSeed = 0; // from the battlefield seed: the farms around the map change with it
 
 // distance (tiles) from the map rectangle
@@ -369,7 +401,8 @@ static void drawCountryTrees(App& a, Iso& iso) {
             float out = outsideMap(cx, cy);
             if (out < 1.5f) continue;
             if (cx > -3.5f && cx < 5.5f) continue; // keep the railway clear
-            if (cx > FRONT_X - 2 && std::fabs(cy - a.g.roadY(cx)) < 2.2f) continue; // and the road
+            if (a.g.versus && cx > MAP_W - 5.5f && cx < MAP_W + 3.5f) continue; // (both railways)
+            if (nearRoad(a, cx, cy, 2.2f)) continue; // and the road
             int t = fieldType(cx, cy);
             bool edgeX = std::fmod(cx + 4096.0f, (float)CS_FIELD) < 1.2f, edgeY = std::fmod(cy + 4096.0f, (float)CS_FIELD) < 1.2f;
             float h = hash2(x + 2, y + 7);
@@ -392,7 +425,7 @@ static void drawCountryTrees(App& a, Iso& iso) {
 
 // the dirt road: a soft-edged mud strip with darker wheel ruts, out to the horizon in the east
 static void drawRoad(App& a, Iso& iso) {
-    float x0 = FRONT_X - 1.5f, x1 = a.cam.persp ? MAP_W + (float)CS_R : (float)MAP_W;
+    float x0 = FRONT_X - 1.5f, x1 = roadEnd(a);
     float m = 80 * a.cam.zoom + 40;
     auto band = [&](float xa, float xb, float o0, float o1, float al0, float al1, Color c, int tex) {
         auto P = [&](float x, float o, float& ux, float& uy) {
@@ -404,7 +437,7 @@ static void drawRoad(App& a, Iso& iso) {
         P(xa, o0, ax0, ay0); P(xa, o1, ax1, ay1); P(xb, o0, bx0, by0); P(xb, o1, bx1, by1);
         float s = 0.3f;
         float uv[8] = {ax0 * s, ay0 * s, bx0 * s, by0 * s, bx1 * s, by1 * s, ax1 * s, ay1 * s};
-        float fa = std::clamp((xa - x0) / 2.5f, 0.0f, 1.0f), fb = std::clamp((xb - x0) / 2.5f, 0.0f, 1.0f);
+        float fa = std::clamp(std::min(xa - x0, x1 - xa) / 2.5f, 0.0f, 1.0f), fb = std::clamp(std::min(xb - x0, x1 - xb) / 2.5f, 0.0f, 1.0f);
         iso.b.quadT4(tex, a.cam.toScreen(ax0, ay0, 0.003f), a.cam.toScreen(bx0, by0, 0.003f), a.cam.toScreen(bx1, by1, 0.003f), a.cam.toScreen(ax1, ay1, 0.003f), uv,
                      c.withA(al0 * fa), c.withA(al0 * fb), c.withA(al1 * fb), c.withA(al1 * fa));
     };
@@ -592,7 +625,7 @@ static void drawTrench(App& a, Iso& iso, const Building& b) {
     iso.boxL(w0, ix0 + 0.15f, ix1 - 0.15f, iy0 + 0.15f, iy1 - 0.15f, zp, zp + 0.02f, Color(0.5f, 0.4f, 0.3f), TX_PLANKS);
     // ground rim around the pit (the tile itself is not drawn by drawGround)
     Color gc(0.9f, 0.9f, 0.9f);
-    int gtex = b.x < FRONT_X ? TX_YARD : TX_GRASS;
+    int gtex = localX(g, b.x) < FRONT_X ? TX_YARD : TX_GRASS;
     auto rim = [&](float ax0, float ay0, float ax1, float ay1) {
         if (ax1 <= ax0 || ay1 <= ay0) return;
         float u[8] = {ax0 * 0.25f, ay0 * 0.25f, ax1 * 0.25f, ay0 * 0.25f, ax1 * 0.25f, ay1 * 0.25f, ax0 * 0.25f, ay1 * 0.25f};
@@ -745,7 +778,7 @@ static void drawBattlefield(App& a, Iso& iso) {
         for (auto& v : ax) iso.rod(f, v * -1.0f + P3{0, 0, 0.0f}, v, 0.04f, steel);
     }
     // telegraph line along the road, some poles knocked down on the battlefield
-    float xEnd = a.cam.persp ? MAP_W + 60.0f : (float)MAP_W;
+    float xEnd = g.versus ? MAP_W - FRONT_X - 1.0f : (a.cam.persp ? MAP_W + 60.0f : (float)MAP_W);
     Color pole(0.38f, 0.3f, 0.22f);
     float px = -1e9f, py = 0, pz = 0;
     for (float x = FRONT_X + 1.0f; x < xEnd; x += 5.0f) {
@@ -784,7 +817,8 @@ static void drawFarms(App& a, Iso& iso) {
             if (out < 7 || out > 60) continue;
             int t = fieldType(cx, cy);
             if (t == 4 || (cx > -6 && cx < 8)) continue;
-            if (cx > FRONT_X - 2 && std::fabs(cy - a.g.roadY(cx)) < 6) continue;
+            if (a.g.versus && cx > MAP_W - 8 && cx < MAP_W + 6) continue;
+            if (nearRoad(a, cx, cy, 6)) continue;
             float h = hash2(fx * 5 + 1, fy * 3 + 2);
             if (t == 1) { // haystacks dotted over a wheat field
                 for (int k = 0; k < 6; k++) {
@@ -859,7 +893,18 @@ static void statusLight(Iso& iso, float x, float y, float z, const Building& b) 
 struct Glow { float x, y, z, size; Color c; };
 static std::vector<Glow> g_glows;
 
+static void drawBuildingModel(App& a, Iso& iso, int idx);
+// versus: side 1's machines, platforms and headquarters are side 0's turned round (facing their railway and the front)
 static void drawBuilding(App& a, Iso& iso, int idx) {
+    const Building& b = a.g.buildings[idx];
+    iso.turn = a.g.versus && b.owner == 1 && b.type != B_BELT && b.type != B_INSERTER && b.type != B_TRENCH;
+    iso.turnX = b.x + b.w * 0.5f;
+    iso.turnY = b.y + b.h * 0.5f;
+    drawBuildingModel(a, iso, idx);
+    iso.turn = false;
+}
+
+static void drawBuildingModel(App& a, Iso& iso, int idx) {
     Game& g = a.g;
     const Building& b = g.buildings[idx];
     const BuildingDef& d = BDEFS[b.type];
@@ -947,12 +992,13 @@ static void drawBuilding(App& a, Iso& iso, int idx) {
             float top = fz + 2.55f, bot = fz + 2.05f;
             P3 f0{fx, fy, top}, f1{fx + 0.4f, fy - 0.05f + wave, top - 0.02f}, f2{fx + 0.8f, fy - 0.1f + wave2, top - 0.05f};
             P3 f3{fx + 0.8f, fy - 0.1f + wave2, bot - 0.05f}, f4{fx + 0.4f, fy - 0.05f + wave, bot - 0.02f}, f5{fx, fy, bot};
-            Color fc = g.faction == F_USSR ? Color(0.8f, 0.1f, 0.1f) : Color(0.75f, 0.12f, 0.1f);
+            Faction bf = g.sd[b.owner].faction;
+            Color fc = bf == F_USSR ? Color(0.8f, 0.1f, 0.1f) : Color(0.75f, 0.12f, 0.1f);
             P3 q1[4] = {f0, f1, f4, f5}, q2[4] = {f1, f2, f3, f4};
             iso.face(q1, 4, fc);
             iso.face(q2, 4, fc);
             P3 c0 = (f1 + f4) * 0.5f;
-            if (g.faction == F_GERMANY) { // white disc with an iron cross (period war ensign, simplified)
+            if (bf == F_GERMANY) { // white disc with an iron cross (period war ensign, simplified)
                 Color wh(0.93f, 0.93f, 0.9f), bl(0.08f, 0.08f, 0.08f);
                 P3 d1[4] = {c0 + P3{-0.13f, 0.005f, -0.13f}, c0 + P3{0.13f, -0.005f, -0.13f}, c0 + P3{0.13f, -0.005f, 0.13f}, c0 + P3{-0.13f, 0.005f, 0.13f}};
                 for (auto& p : d1) p.y += 0.01f;
@@ -1001,7 +1047,7 @@ static void drawBuilding(App& a, Iso& iso, int idx) {
                 float fl = 0.8f + 0.2f * std::sin(t * 9);
                 P3 m[4] = {{x1 + 0.003f, cy - 0.25f, zb + 0.05f}, {x1 + 0.003f, cy + 0.25f, zb + 0.05f}, {x1 + 0.003f, cy + 0.25f, zb + 0.35f}, {x1 + 0.003f, cy - 0.25f, zb + 0.35f}};
                 iso.face(m, 4, Color(1.0f, 0.55f * fl, 0.12f));
-                g_glows.push_back({x1 + 0.1f, cy, zb + 0.2f, 0.45f, Color(1, 0.55f, 0.15f, 0.45f * fl)});
+                { P3 q = iso.tp({x1 + 0.1f, cy, zb + 0.2f}); g_glows.push_back({q.x, q.y, q.z, 0.45f, Color(1, 0.55f, 0.15f, 0.45f * fl)}); }
             }
             break;
         }
@@ -1015,7 +1061,7 @@ static void drawBuilding(App& a, Iso& iso, int idx) {
                 float fl = 0.8f + 0.2f * std::sin(t * 7 + 1);
                 P3 m[4] = {{cx - 0.3f, y1 + 0.003f, zb + 0.05f}, {cx + 0.3f, y1 + 0.003f, zb + 0.05f}, {cx + 0.3f, y1 + 0.003f, zb + 0.55f}, {cx - 0.3f, y1 + 0.003f, zb + 0.55f}};
                 iso.face(m, 4, Color(1.0f, 0.5f * fl, 0.08f));
-                g_glows.push_back({cx, y1 + 0.1f, zb + 0.3f, 0.6f, Color(1, 0.5f, 0.1f, 0.4f * fl)});
+                { P3 q = iso.tp({cx, y1 + 0.1f, zb + 0.3f}); g_glows.push_back({q.x, q.y, q.z, 0.6f, Color(1, 0.5f, 0.1f, 0.4f * fl)}); }
             }
             break;
         }
@@ -1108,7 +1154,7 @@ static float recoilOf(const Game& g, const Unit& u) {
 
 static void drawUnit(App& a, Iso& iso, const Unit& u) {
     Game& g = a.g;
-    Faction f = u.team == 0 ? g.faction : g.enemyFaction;
+    Faction f = g.sd[u.team].faction;
     float hit = u.flash > 0 ? std::min(1.0f, u.flash / 0.15f) : 0.0f;
     if (u.kind == UK_INF) {
         bool engaged = !u.moving && (u.target >= 0 || g.time - u.lastFired < 2.0f);
@@ -1209,7 +1255,7 @@ static void drawShadowPass(App& a, Iso& iso, Batch& b) {
     drawBattlefield(a, iso);
     drawFarms(a, iso);
     drawCountryTrees(a, iso);
-    drawTrainModel(iso, g.train);
+    drawTrains(g, iso);
     for (auto& w : g.wrecks) {
         if (!onScreen(a.cam, a.cam.toScreen(w.x, w.y), 160 * a.cam.zoom)) continue;
         ModelFx fx;
@@ -1222,7 +1268,7 @@ static void drawShadowPass(App& a, Iso& iso, Batch& b) {
         drawUnit(a, iso, u);
     }
     {   // the rally flag
-        float rx = g.rallyX, ry = g.rallyY;
+        float rx = g.my().rallyX, ry = g.my().rallyY;
         Xf w0(0, 0, 0, 0);
         iso.cyl(w0, {rx, ry, 0}, {rx, ry, 1.0f}, 0.02f, 0.02f, 5, Color(0.2f, 0.2f, 0.2f));
         P3 fl[3] = {{rx, ry, 1.0f}, {rx, ry, 0.72f}, {rx + 0.3f, ry - 0.3f, 0.86f}};
@@ -1281,7 +1327,7 @@ static void drawOrders(App& a, Iso& iso) {
     // selected units: a flowing dashed path to where they are going and their places there
     float flow = std::fmod(a.realTime * 1.5f, 1.0f);
     for (auto& u : g.units) {
-        if (!u.selected || u.team != 0) continue;
+        if (!u.selected || u.team != g.me) continue;
         if (u.hasMove) {
             float dx = u.mx - u.x, dy = u.my - u.y, l = std::hypot(dx, dy);
             if (l > 0.3f) {
@@ -1314,7 +1360,7 @@ static void drawOrders(App& a, Iso& iso) {
     bool anyInf = false, anySel = false;
     std::vector<int> sel;
     for (int i = 0; i < (int)g.units.size(); i++)
-        if (g.units[i].selected && g.units[i].team == 0) { sel.push_back(i); anySel = true; anyInf |= g.units[i].kind == UK_INF; }
+        if (g.units[i].selected && g.units[i].team == g.me) { sel.push_back(i); anySel = true; anyInf |= g.units[i].kind == UK_INF; }
     // right-drag: the heading arrow and where everyone will stand
     if (a.rmbDown && a.rDrag && anySel) {
         float fa = std::atan2(a.hover.y - a.rStartY, a.hover.x - a.rStartX);
@@ -1384,7 +1430,7 @@ void drawWorld(App& a, Batch& b) {
     drawGrassBlades(a, iso);
     drawBattlefield(a, iso);
     drawFarms(a, iso);
-    drawTrainModel(iso, g.train);
+    drawTrains(g, iso);
     for (auto& w : g.wrecks) {
         if (!onScreen(a.cam, a.cam.toScreen(w.x, w.y), 160 * a.cam.zoom)) continue;
         ModelFx fx;
@@ -1403,7 +1449,7 @@ void drawWorld(App& a, Batch& b) {
     }
     // rally point flag
     {
-        float rx = g.rallyX, ry = g.rallyY;
+        float rx = g.my().rallyX, ry = g.my().rallyY;
         Xf w0(0, 0, 0, 0);
         iso.cyl(w0, {rx, ry, 0}, {rx, ry, 1.0f}, 0.02f, 0.02f, 5, Color(0.2f, 0.2f, 0.2f));
         P3 fl[3] = {{rx, ry, 1.0f}, {rx, ry, 0.72f}, {rx + 0.3f, ry - 0.3f, 0.86f}};
@@ -1473,8 +1519,9 @@ void drawWorld(App& a, Batch& b) {
     }
     if (a.shadows == 2) drawShadowPass(a, iso, b);
     drawOrders(a, iso);
-    // front line marker
-    iso.line3(FRONT_X, 0, 0.01f, FRONT_X, MAP_H, 0.01f, 2.5f, Color(0.8f, 0.2f, 0.15f, 0.5f));
+    // front line marker (versus: the player's own)
+    float flx = g.sideX(g.me, (float)FRONT_X);
+    iso.line3(flx, 0, 0.01f, flx, MAP_H, 0.01f, 2.5f, Color(0.8f, 0.2f, 0.15f, 0.5f));
     // smoke, dust and steam, far to near
     {
         std::vector<int> order(g.puffs.size());
@@ -1550,7 +1597,7 @@ void drawWorld(App& a, Batch& b) {
         b.line(p0, p1, 2, yc); b.line(p1, p2, 2, yc); b.line(p2, p3, 2, yc); b.line(p3, p0, 2, yc);
     }
     for (auto& u : g.units) {
-        bool show = u.hp < u.maxHp || u.selected || u.team == 1;
+        bool show = u.hp < u.maxHp || u.selected || u.team != g.me;
         if (!show) continue;
         float hz = u.kind == UK_VEHICLE ? u.look.trackH + u.look.hullH + 0.55f : (u.kind == UK_ATGUN ? 0.85f : 0.75f);
         V2 p = a.cam.toScreen(u.x, u.y, hz);
@@ -1558,7 +1605,7 @@ void drawWorld(App& a, Batch& b) {
         float w = 34 * std::max(0.6f, a.cam.zoom), h = 4;
         float f = std::max(0.0f, u.hp / u.maxHp);
         b.rect(p.x - w * 0.5f - 1, p.y - 1, p.x + w * 0.5f + 1, p.y + h + 1, Color(0, 0, 0, 0.6f));
-        Color hc = u.team == 0 ? Color(0.3f, 0.85f, 0.35f) : Color(0.9f, 0.25f, 0.2f);
+        Color hc = u.team == g.me ? Color(0.3f, 0.85f, 0.35f) : Color(0.9f, 0.25f, 0.2f);
         b.rect(p.x - w * 0.5f, p.y, p.x - w * 0.5f + w * f, p.y + h, hc);
     }
     for (auto& bd : g.buildings) {
@@ -1570,7 +1617,7 @@ void drawWorld(App& a, Batch& b) {
         if (bd.hp < d.hp * 0.999f) {
             float f = std::max(0.0f, bd.hp / d.hp);
             b.rect(p.x - w * 0.5f - 1, p.y - 1, p.x + w * 0.5f + 1, p.y + 5, Color(0, 0, 0, 0.6f));
-            b.rect(p.x - w * 0.5f, p.y, p.x - w * 0.5f + w * f, p.y + 4, Color(0.95f, 0.5f, 0.2f));
+            b.rect(p.x - w * 0.5f, p.y, p.x - w * 0.5f + w * f, p.y + 4, bd.owner == g.me ? Color(0.95f, 0.5f, 0.2f) : Color(0.9f, 0.25f, 0.2f));
         }
         if (isMachine(bd.type) && bd.working) {
             V2 q = a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f, d.height + 0.3f);
@@ -1599,8 +1646,9 @@ void drawWorldOverlay(App& a) {
             V2 p = a.cam.toScreen(bd.x + bd.w * 0.5f, bd.y + bd.h * 0.5f, d.height + 0.15f);
             if (!onScreen(a.cam, p)) continue;
             std::string label = tr(d.name);
-            if (bd.type == B_PLATFORM) label = std::string(itemName(bd.filter, g.faction)) + " " + std::to_string(bd.out[bd.filter]);
-            else if (bd.type == B_ASSEMBLY && bd.design >= 0 && bd.design < (int)g.designs.size()) label = trf("Assembly: %s", g.designs[bd.design].name.c_str());
+            const Side& bs = g.sd[bd.owner];
+            if (bd.type == B_PLATFORM) label = std::string(itemName(bd.filter, bs.faction)) + " " + std::to_string(bd.out[bd.filter]);
+            else if (bd.type == B_ASSEMBLY && bd.design >= 0 && bd.design < (int)bs.designs.size()) label = trf("Assembly: %s", bs.designs[bd.design].name.c_str());
             else if (isMachine(bd.type) && bd.recipe >= 0) label = tr(RECIPES[bd.recipe].name);
             ImVec2 ts = ImGui::CalcTextSize(label.c_str());
             dl->AddRectFilled(ImVec2(p.x - ts.x * 0.5f - 3, p.y - ts.y - 1), ImVec2(p.x + ts.x * 0.5f + 3, p.y + 1), IM_COL32(0, 0, 0, 110), 3);
@@ -1620,14 +1668,14 @@ void drawWorldOverlay(App& a) {
                 V2 p = a.cam.toScreen(u.x, u.y, u.kind == UK_VEHICLE ? 1.4f : 1.1f);
                 ImVec2 ts = ImGui::CalcTextSize(u.name.c_str());
                 dl->AddText(ImVec2(p.x - ts.x * 0.5f + 1, p.y + 1), IM_COL32(0, 0, 0, 200), u.name.c_str());
-                dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y), u.team == 0 ? IM_COL32(200, 255, 200, 255) : IM_COL32(255, 190, 180, 255),
+                dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y), u.team == g.me ? IM_COL32(200, 255, 200, 255) : IM_COL32(255, 190, 180, 255),
                             u.name.c_str());
             }
         }
     }
-    if (g.train.state >= 2) {
-        V2 p = a.cam.toScreen(1.0f, g.train.y - 1.0f, 1.9f);
-        const char* s = g.train.state == 3 ? tr("Unloading") : (g.train.state == 2 ? tr("Arriving") : tr("Departing"));
+    if (g.my().train.state >= 2) {
+        V2 p = a.cam.toScreen(g.sideX(g.me, 1.0f), g.sideY(g.me, g.my().train.y - 1.0f), 1.9f);
+        const char* s = g.my().train.state == 3 ? tr("Unloading") : (g.my().train.state == 2 ? tr("Arriving") : tr("Departing"));
         dl->AddText(ImVec2(p.x - 25, p.y), IM_COL32(255, 255, 200, 255), s);
     }
 }
@@ -1639,7 +1687,7 @@ void drawDesignPreview3D(App& a, Batch& b, const Design& d, float x, float y, fl
     cam.sh = (int)h;
     cam.ox = x;
     cam.oy = y;
-    DesignStats s = computeStats(d, a.g.tech, a.g.faction);
+    DesignStats s = computeStats(d, a.g.my().tech, a.g.my().faction);
     float size = d.kind == DK_ATGUN ? 1.0f : s.look.len + 0.35f;
     cam.zoom = std::min(w * 0.5f, h) / (size * 64.0f) * 2.9f * a.pvZoom;
     cam.centerOn(0, 0);

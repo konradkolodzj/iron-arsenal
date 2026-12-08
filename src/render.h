@@ -182,6 +182,15 @@ struct Iso {
     const Camera& cam;
     Batch& b;
     float texScale = 1.6f; // texture repeats per local unit on shaded meshes
+    // versus: side 1's buildings and train are side 0's models turned half way round (turnX, turnY)
+    bool turn = false;
+    float turnX = 0, turnY = 0;
+    P3 tp(P3 p) const { return turn ? P3{2 * turnX - p.x, 2 * turnY - p.y, p.z} : p; }
+    P3 tn(P3 n) const { return turn ? P3{-n.x, -n.y, n.z} : n; }
+    V2 S(float x, float y, float z = 0) const {
+        if (turn) { x = 2 * turnX - x; y = 2 * turnY - y; }
+        return cam.toScreen(x, y, z);
+    }
     // flat / legacy primitives
     void diamond(float x0, float y0, float x1, float y1, float z, Color c);
     void diamondT(int tex, float x0, float y0, float x1, float y1, float z, Color c, float uvScale);

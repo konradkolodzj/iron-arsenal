@@ -1004,7 +1004,7 @@ void gunTable(Game& g, Plate p, const char* id) {
         const Weapon& W = WEAPONS[w];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(w == W_ATRIFLE ? tr("AT rifle") : gunShort(w - W_GUN1 + 1, g.enemyFaction));
+        ImGui::TextUnformatted(w == W_ATRIFLE ? tr("AT rifle") : gunShort(w - W_GUN1 + 1, g.foe().faction));
         float hs[3] = {0, 30, 60};
         for (float h : hs) {
             ImGui::TableNextColumn();
@@ -1022,9 +1022,9 @@ void gunTable(Game& g, Plate p, const char* id) {
 }
 
 void itemLine(Game& g, int it, int n) {
-    ImGui::TextColored(ImVec4(ITEMS[it].col.r, ITEMS[it].col.g, ITEMS[it].col.b, 1), "  %d x %s", n, itemName(it, g.faction));
+    ImGui::TextColored(ImVec4(ITEMS[it].col.r, ITEMS[it].col.g, ITEMS[it].col.b, 1), "  %d x %s", n, itemName(it, g.my().faction));
     ImGui::SameLine(ui(260));
-    ImGui::TextDisabled(tr("(HQ %d)"), g.stock[it]);
+    ImGui::TextDisabled(tr("(HQ %d)"), g.my().stock[it]);
 }
 
 const PlateGeo* findPlate(const std::vector<PlateGeo>& P, int prof, int idx) {
@@ -1199,7 +1199,7 @@ void vehiclePanel(App& a, Design& d, const HullShape& S) {
     ImGui::PushItemWidth(-130);
     if (d.kind == DK_ATGUN) {
         ImGui::SeparatorText(tr("Fitted"));
-        ImGui::Text(tr("Gun: %s"), gunName(d.gun, g.faction));
+        ImGui::Text(tr("Gun: %s"), gunName(d.gun, g.my().faction));
         ImGui::Text(d.splitTrail ? tr("Carriage: %d wheels, split trail") : tr("Carriage: %d wheels, single trail"), d.atWheels);
         ImGui::SeparatorText(tr("Shield"));
         ImGui::SliderInt(tr("Thickness mm"), &d.shield, 0, 20); undoOnEdit();
@@ -1211,7 +1211,7 @@ void vehiclePanel(App& a, Design& d, const HullShape& S) {
     }
     Blueprint& b = d.bp;
     ImGui::SeparatorText(tr("Fitted"));
-    ImGui::Text(tr("Main gun: %s"), d.gun > 0 ? gunName(d.gun, g.faction) : tr("none"));
+    ImGui::Text(tr("Main gun: %s"), d.gun > 0 ? gunName(d.gun, g.my().faction) : tr("none"));
     {
         std::vector<int> mi;
         std::vector<bool> mn;
@@ -1331,7 +1331,7 @@ void statsPanel(App& a, const Design& d, const DesignStats& s) {
     if (!s.casemate && d.kind != DK_ATGUN) ImGui::Text(tr("Turret traverse %.0f deg/s"), s.traverse * 180 / PI_F);
     ImGui::Spacing();
     ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "%s", tr("Production"));
-    ImGui::Text(tr("Assembly %ds + %d %s"), (int)s.buildTime, s.moneyCost, currencyName(g.faction));
+    ImGui::Text(tr("Assembly %ds + %d %s"), (int)s.buildTime, s.moneyCost, currencyName(g.my().faction));
     if (d.kind != DK_ATGUN) ImGui::Text(tr("Plates %d, sloped %d (extra work %.1f)"), s.nPlates, s.nSloped, s.slopeWork);
     ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "%s", tr("Bill of materials"));
     for (int i = 1; i < I_COUNT; i++)
@@ -1422,7 +1422,7 @@ void costPieces(Game& g, const DesignStats& s, std::vector<CostPiece>& pcs) {
         pcs.push_back({buf, col});
     }
     char buf[64];
-    snprintf(buf, sizeof buf, "| %ds  %d %s", (int)s.buildTime, s.moneyCost, currencyName(g.faction));
+    snprintf(buf, sizeof buf, "| %ds  %d %s", (int)s.buildTime, s.moneyCost, currencyName(g.my().faction));
     pcs.push_back({buf, ImVec4(0.85f, 0.85f, 0.75f, 1)});
 }
 float costWidth(Game& g, const DesignStats& s) {
@@ -1450,7 +1450,7 @@ void costLine(Game& g, const DesignStats& s, float right) {
     if (ImGui::IsItemHovered()) {
         std::string tip = std::string(tr("Resources for one vehicle (HQ stock in brackets):")) + "\n";
         for (int i = 1; i < I_COUNT; i++)
-            if (s.bom[i] > 0) tip += "  " + std::to_string(s.bom[i]) + " x " + itemName(i, g.faction) + "  (" + std::to_string(g.stock[i]) + ")\n";
+            if (s.bom[i] > 0) tip += "  " + std::to_string(s.bom[i]) + " x " + itemName(i, g.my().faction) + "  (" + std::to_string(g.my().stock[i]) + ")\n";
         ImGui::SetTooltip("%s", tip.c_str());
     }
 }
@@ -1461,7 +1461,7 @@ void applyItem(App& a, Design& d, DItem it, int view, float u, float v) {
     DropOut o;
     o.selB = E.selB; o.selP = E.selP; o.selI = E.selI;
     Design before = d;
-    if (!dropItem(d, g.tech, g.faction, view, it, u, v, o)) { refuse(o.msg); return; }
+    if (!dropItem(d, g.my().tech, g.my().faction, view, it, u, v, o)) { refuse(o.msg); return; }
     pushUndo(before);
     if (o.selPart >= 0) { E.selPart = o.selPart; E.selB = -1; E.selPlate = -1; E.focusSel = true; }
     if (it.cat == IC_ARMOUR && o.selB >= 0) { E.selB = o.selB; E.selP = o.selP; E.selI = o.selI; E.selPart = -1; E.focusSel = true; }
@@ -1473,8 +1473,8 @@ void applyItem(App& a, Design& d, DItem it, int view, float u, float v) {
 // one palette entry: a swatch and a name. Drag it onto the drawings, or click it to put it somewhere sensible
 void paletteItem(App& a, Design& d, DItem it, ImU32 swatch, float width, int count = -1, bool fitted = false) {
     Game& g = a.g;
-    const char* lk = itemLocked(g.tech, it);
-    std::string label = itemLabel(d, g.faction, it);
+    const char* lk = itemLocked(g.my().tech, it);
+    std::string label = itemLabel(d, g.my().faction, it);
     ImGui::PushID(it.cat * 1000 + it.id);
     ImVec2 c = ImGui::GetCursorScreenPos();
     float h = ImGui::GetFrameHeight();
@@ -1609,8 +1609,8 @@ void designWindow(App& a) {
         ImGui::End();
         return;
     }
-    if (g.designs.empty()) g.designs.push_back(presetDesign(1, g.faction));
-    a.designSel = std::clamp(a.designSel, 0, (int)g.designs.size() - 1);
+    if (g.my().designs.empty()) g.my().designs.push_back(presetDesign(1, g.my().faction));
+    a.designSel = std::clamp(a.designSel, 0, (int)g.my().designs.size() - 1);
     if (E.design != a.designSel) { E = EdState{}; E.design = a.designSel; }
     E.msgT -= io.DeltaTime;
 
@@ -1619,10 +1619,10 @@ void designWindow(App& a) {
     ImGui::TextDisabled("%s", tr("Designs"));
     {
         float rowH = ImGui::GetTextLineHeightWithSpacing();
-        ImGui::BeginChild("dlist", ImVec2(0, std::min(ui(140), rowH * (g.designs.size() + 0.4f))));
-        for (int i = 0; i < (int)g.designs.size(); i++) {
-            DesignStats s = computeStats(g.designs[i], g.tech, g.faction);
-            std::string l = g.designs[i].name + "##" + std::to_string(i);
+        ImGui::BeginChild("dlist", ImVec2(0, std::min(ui(140), rowH * (g.my().designs.size() + 0.4f))));
+        for (int i = 0; i < (int)g.my().designs.size(); i++) {
+            DesignStats s = computeStats(g.my().designs[i], g.my().tech, g.my().faction);
+            std::string l = g.my().designs[i].name + "##" + std::to_string(i);
             ImGui::PushStyleColor(ImGuiCol_Text, s.errors.empty() ? ImVec4(0.9f, 0.95f, 0.9f, 1) : ImVec4(0.75f, 0.55f, 0.5f, 1));
             if (ImGui::Selectable(l.c_str(), a.designSel == i)) a.designSel = i;
             ImGui::PopStyleColor();
@@ -1634,43 +1634,41 @@ void designWindow(App& a) {
         std::string base = nd.name;
         for (int k = 2; k < 100; k++) {
             bool taken = false;
-            for (auto& o : g.designs) taken = taken || o.name == nd.name;
+            for (auto& o : g.my().designs) taken = taken || o.name == nd.name;
             if (!taken) break;
             nd.name = base + " " + std::to_string(k);
         }
-        g.designs.push_back(nd);
-        a.designSel = (int)g.designs.size() - 1;
+        g.my().designs.push_back(nd);
+        a.designSel = (int)g.my().designs.size() - 1;
     };
-    if (ImGui::Button(tr("+ Vehicle"), ImVec2(bw, 0))) add(blankDesign(DK_TANK, g.faction));
+    if (ImGui::Button(tr("+ Vehicle"), ImVec2(bw, 0))) add(blankDesign(DK_TANK, g.my().faction));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Start from nothing: a plain box hull. Drag on wheels or tracks, an engine, crew, guns..."));
     ImGui::SameLine();
-    if (ImGui::Button(tr("+ AT gun"), ImVec2(bw, 0))) add(blankDesign(DK_ATGUN, g.faction));
+    if (ImGui::Button(tr("+ AT gun"), ImVec2(bw, 0))) add(blankDesign(DK_ATGUN, g.my().faction));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A gun on its carriage: drag on the crew."));
-    if (ImGui::Button(tr("+ Example"), ImVec2(bw, 0))) add(presetDesign(1, g.faction));
+    if (ImGui::Button(tr("+ Example"), ImVec2(bw, 0))) add(presetDesign(1, g.my().faction));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("A copy of an early light tank (%s), built from the same parts, to study or change."),
-                                                  g.faction == F_GERMANY ? "Panzer II" : "T-26");
+                                                  g.my().faction == F_GERMANY ? "Panzer II" : "T-26");
     ImGui::SameLine();
     if (ImGui::Button(tr("Duplicate"), ImVec2(bw, 0))) {
-        Design d = g.designs[a.designSel];
+        Design d = g.my().designs[a.designSel];
         d.name += tr(" mod.");
-        g.designs.push_back(d);
-        a.designSel = (int)g.designs.size() - 1;
+        g.my().designs.push_back(d);
+        a.designSel = (int)g.my().designs.size() - 1;
     }
     bool inUse = false;
-    for (auto& b : g.buildings) if (b.alive && b.type == B_ASSEMBLY && b.design == a.designSel) inUse = true;
-    ImGui::BeginDisabled(inUse || g.designs.size() <= 1);
+    for (auto& b : g.buildings) if (b.alive && b.owner == g.me && b.type == B_ASSEMBLY && b.design == a.designSel) inUse = true;
+    ImGui::BeginDisabled(inUse || g.my().designs.size() <= 1);
     if (ImGui::Button(tr("Delete design"), ImVec2(-1, 0))) {
         int del = a.designSel;
-        g.designs.erase(g.designs.begin() + del);
-        for (auto& b : g.buildings)
-            if (b.alive && b.type == B_ASSEMBLY && b.design > del) b.design--;
+        a.deleteDesign(del);
         a.designSel = std::max(0, del - 1);
     }
     ImGui::EndDisabled();
     if (inUse) ImGui::TextDisabled("%s", tr("(in production)"));
-    a.designSel = std::clamp(a.designSel, 0, (int)g.designs.size() - 1);
+    a.designSel = std::clamp(a.designSel, 0, (int)g.my().designs.size() - 1);
     if (E.design != a.designSel) { E = EdState{}; E.design = a.designSel; }
-    Design& d = g.designs[a.designSel];
+    Design& d = g.my().designs[a.designSel];
     if (d.kind != DK_ATGUN && (d.bp.hull.side.size() < 3 || d.bp.hull.cross.size() < 2)) { // older data: build the outlines now
         HullShape S0 = hullShape(d);
         d.bp.hull = S0.hull;
@@ -1685,7 +1683,7 @@ void designWindow(App& a) {
     ImGui::EndChild();
     ImGui::SameLine();
 
-    DesignStats s = computeStats(d, g.tech, g.faction);
+    DesignStats s = computeStats(d, g.my().tech, g.my().faction);
     HullShape S = hullShape(d);
 
     // ---------------- middle: the views
@@ -1724,7 +1722,7 @@ void designWindow(App& a) {
             E.selPart = -1;
             E.selB = -1;
             S = hullShape(d);
-            s = computeStats(d, g.tech, g.faction);
+            s = computeStats(d, g.my().tech, g.my().faction);
         }
     }
     ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -2111,7 +2109,7 @@ void designWindow(App& a) {
         // drop a part from the palette
         if (dragPayload && hovered) { // what the drop would do
             DItem it = *(const DItem*)payload->Data;
-            const std::string label = itemLabel(d, g.faction, it);
+            const std::string label = itemLabel(d, g.my().faction, it);
             std::string hint = label;
             if (it.cat == IC_PART || it.cat == IC_ENGINE) {
                 Part tmp;
@@ -2184,7 +2182,7 @@ void designWindow(App& a) {
     }
     // status line: ready / what is wrong on the left, what one costs on the right
     ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + 2 * vh + 10));
-    if (changed) s = computeStats(d, g.tech, g.faction);
+    if (changed) s = computeStats(d, g.my().tech, g.my().faction);
     float right = ImGui::GetContentRegionMax().x;
     if (E.msgT > 0) ImGui::TextColored(E.msgOk ? ImVec4(0.6f, 0.9f, 1.0f, 1) : ImVec4(1, 0.75f, 0.35f, 1), "%s", E.msg.c_str());
     else if (s.errors.empty()) {

@@ -68,10 +68,18 @@ void drawMenu(App& a) {
     ImGui::PopStyleColor();
     ImGui::Spacing();
     ImGui::TextDisabled(tr("Survive 12 waves to break the offensive. Endless after that."));
+    ImGui::Separator();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.32f, 0.22f, 1));
+    if (ImGui::Button(tr("MULTIPLAYER\nPlay against another person"), ImVec2(ui(300), ui(56)))) a.showLobby = true;
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", tr("Two factories, one battlefield.\nA direct connection: no server needed."));
     ImGui::End();
+    if (a.showLobby || a.vs) lobbyWindow(a);
 }
 
 // ------------------------------------------------------------------ top bar
+void versusTopBar(App& a); // versus.cpp
 static void topBar(App& a) {
     Game& g = a.g;
     ImGuiIO& io = ImGui::GetIO();
@@ -79,23 +87,25 @@ static void topBar(App& a) {
     ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, 0));
     ImGui::Begin("##top", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                        ImGuiWindowFlags_AlwaysAutoResize);
-    const char* cur = currencyName(g.faction);
-    int net = g.incomePerMin() - g.upkeepPerMin();
-    ImGui::TextColored(ImVec4(1, 0.9f, 0.45f, 1), "%s %d", cur, g.money);
+    const char* cur = currencyName(g.my().faction);
+    int net = g.incomePerMin(g.me) - g.upkeepPerMin(g.me);
+    ImGui::TextColored(ImVec4(1, 0.9f, 0.45f, 1), "%s %d", cur, g.my().money);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(tr("State funding +%d/min\nWages & upkeep -%d/min\n(workers 2, soldiers 1 per man, trucks 2,\n AT guns 5, vehicles 8)\nAt zero funds unpaid workers slow to half speed."), g.incomePerMin(),
-                          g.upkeepPerMin());
+        ImGui::SetTooltip(tr("State funding +%d/min\nWages & upkeep -%d/min\n(workers 2, soldiers 1 per man, trucks 2,\n AT guns 5, vehicles 8)\nAt zero funds unpaid workers slow to half speed."), g.incomePerMin(g.me),
+                          g.upkeepPerMin(g.me));
     ImGui::SameLine();
     ImGui::TextColored(net >= 0 ? ImVec4(0.5f, 1, 0.5f, 1) : ImVec4(1, 0.5f, 0.4f, 1), "(%+d/min)", net);
     ImGui::SameLine(0, ui(24));
-    float eff = g.workEff();
-    int need = g.workersNeeded();
-    ImGui::TextColored(eff < 0.999f ? ImVec4(1, 0.6f, 0.3f, 1) : ImVec4(0.85f, 0.9f, 1, 1), tr("Workers %d/%d  (%d%% output)"), g.workers, need,
+    float eff = g.workEff(g.me);
+    int need = g.workersNeeded(g.me);
+    ImGui::TextColored(eff < 0.999f ? ImVec4(1, 0.6f, 0.3f, 1) : ImVec4(0.85f, 0.9f, 1, 1), tr("Workers %d/%d  (%d%% output)"), g.my().workers, need,
                        (int)(eff * 100 + 0.5f));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("Machines need workers. Too few workers = every machine slows down.\nHire more in the Labour window."));
     ImGui::SameLine(0, ui(24));
-    ImGui::Text(tr("Soldiers %d   Trucks %d/%d"), g.menCount(), g.trucks - g.trucksUsed, g.trucks);
+    ImGui::Text(tr("Soldiers %d   Trucks %d/%d"), g.menCount(g.me), g.my().trucks - g.my().trucksUsed, g.my().trucks);
     ImGui::SameLine(0, ui(24));
+    if (g.versus) versusTopBar(a); // research, the ministry's next grant, ping, pause, give up
+    else {
     if (g.wave.active()) {
         ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), tr("UNDER ATTACK - %d enemies"), g.enemiesLeft());
         ImGui::SameLine(0, ui(16));
@@ -115,13 +125,15 @@ static void topBar(App& a) {
     };
     spd("||", 0); spd("1x", 1); spd("2x", 2); spd("4x", 4);
     ImGui::SameLine(0, ui(24));
+    }
     auto tog = [&](const char* l, bool& v) {
         if (v) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.45f, 0.65f, 1));
         if (ImGui::SmallButton(l)) v = !v;
         if (v) ImGui::PopStyleColor();
         ImGui::SameLine();
     };
-    tog(tr("Intel"), a.showIntel);
+    if (g.versus) tog(tr("Research"), a.showResearch);
+    else tog(tr("Intel"), a.showIntel);
     tog(tr("Trains"), a.showLogistics);
     tog(tr("Labour"), a.showLabour);
     tog(tr("Armory"), a.showArmory);
@@ -189,7 +201,7 @@ static void buildPalette(App& a) {
         snprintf(label, sizeof label, "%s  (%d)", tr(d.name), d.cost);
         bool on = a.tool == t;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.5f, 0.15f, 1));
-        bool afford = g.money >= d.cost;
+        bool afford = g.my().money >= d.cost;
         if (!afford) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.6f, 0.45f, 0.45f, 1));
         if (ImGui::Button(label, ImVec2(ui(235), 0))) {
             a.tool = on ? B_NONE : t;
@@ -211,9 +223,9 @@ static void buildPalette(App& a) {
                 std::string s = "  ";
                 for (size_t i = 0; i < R.in.size(); i++) {
                     if (i) s += " + ";
-                    s += std::to_string(R.in[i].second) + " " + itemName(R.in[i].first, g.faction);
+                    s += std::to_string(R.in[i].second) + " " + itemName(R.in[i].first, g.my().faction);
                 }
-                s += "  ->  " + std::to_string(R.outN) + " " + itemName(R.out, g.faction);
+                s += "  ->  " + std::to_string(R.outN) + " " + itemName(R.out, g.my().faction);
                 ImGui::TextDisabled("%s", s.c_str());
             }
             ImGui::PopTextWrapPos();
@@ -246,10 +258,7 @@ static void buildPalette(App& a) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(tr("Click or drag over belts to empty them; Shift+click empties the whole connected line.\n"
                           "The items go back to the HQ warehouse."));
-    if (ImGui::Button(tr("Empty ALL belts"), ImVec2(ui(235), 0))) {
-        int n = g.clearAllBelts();
-        g.notify(trf("Emptied all belts: %d items back to the HQ.", n));
-    }
+    if (ImGui::Button(tr("Empty ALL belts"), ImVec2(ui(235), 0))) a.cmd(makeCmd(CMD_CLEARALL));
     if (ImGui::Button(a.rallyMode ? tr("Click map for rally point") : tr("Set rally point (T)"), ImVec2(ui(235), 0))) {
         a.rallyMode = !a.rallyMode;
         a.tool = B_NONE;
@@ -268,8 +277,8 @@ static void itemRow(Game& g, int it, int have, int need = -1) {
     ImGui::SameLine();
     if (need >= 0) {
         ImVec4 tc = have >= need ? ImVec4(0.6f, 1, 0.6f, 1) : ImVec4(1, 0.75f, 0.5f, 1);
-        ImGui::TextColored(tc, "%s  %d / %d", itemName(it, g.faction), have, need);
-    } else ImGui::Text("%s  %d", itemName(it, g.faction), have);
+        ImGui::TextColored(tc, "%s  %d / %d", itemName(it, g.my().faction), have, need);
+    } else ImGui::Text("%s  %d", itemName(it, g.my().faction), have);
 }
 
 static void inspector(App& a) {
@@ -283,7 +292,11 @@ static void inspector(App& a) {
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - ui(340), io.DisplaySize.y - ui(20)), ImGuiCond_Always, ImVec2(0, 1));
     ImGui::SetNextWindowSize(ImVec2(ui(330), 0));
     ImGui::Begin(trw("Inspector").c_str(), nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
-    if (haveB) {
+    if (haveB && g.buildings[a.selB].owner != g.me) { // the enemy's: what it is, nothing to order
+        const Building& b = g.buildings[a.selB];
+        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", trf("Enemy: %s", tr(BDEFS[b.type].name)).c_str());
+        ImGui::Text(tr("Integrity %d / %d"), (int)b.hp, (int)BDEFS[b.type].hp);
+    } else if (haveB) {
         Building& b = g.buildings[a.selB];
         const BuildingDef& d = BDEFS[b.type];
         ImGui::TextColored(ImVec4(1, 0.9f, 0.5f, 1), "%s", tr(d.name));
@@ -292,16 +305,14 @@ static void inspector(App& a) {
             ImGui::TextWrapped(tr("Armory stock - open the Armory window to recruit and sell."));
             int shown = 0;
             for (int i = 1; i < I_COUNT; i++)
-                if (g.stock[i] > 0) { itemRow(g, i, g.stock[i]); shown++; }
+                if (g.my().stock[i] > 0) { itemRow(g, i, g.my().stock[i]); shown++; }
             if (!shown) ImGui::TextDisabled(tr("(empty)"));
         } else if (b.type == B_PLATFORM) {
             ImGui::Text(tr("Takes cargo:"));
-            if (ImGui::BeginCombo("##filter", itemName(b.filter, g.faction))) {
+            if (ImGui::BeginCombo("##filter", itemName(b.filter, g.my().faction))) {
                 for (int i = 1; i < I_COUNT; i++) {
                     if (ITEMS[i].importPrice <= 0) continue;
-                    if (ImGui::Selectable(itemName(i, g.faction), b.filter == i)) {
-                        b.filter = (Item)i;
-                    }
+                    if (ImGui::Selectable(itemName(i, g.my().faction), b.filter == i)) a.cmd(tileCmd(CMD_FILTER, b.x, b.y, i));
                 }
                 ImGui::EndCombo();
             }
@@ -312,40 +323,31 @@ static void inspector(App& a) {
             ImGui::TextWrapped(tr("Lay belts leading AWAY from the platform to carry cargo off."));
         } else if (b.type == B_BELT || b.type == B_INSERTER) {
             const char* dn[4] = {tr("south-east"), tr("south-west"), tr("north-west"), tr("north-east")};
-            ImGui::Text(tr("Direction: %s"), dn[b.dir]);
-            if (ImGui::Button(tr("Rotate (R)"))) b.dir = (b.dir + 1) % 4;
+            ImGui::Text(tr("Direction: %s"), dn[Game::sideDir(g.me, b.dir)]); // (as this player's camera shows it)
+            if (ImGui::Button(tr("Rotate (R)"))) a.cmd(tileCmd(CMD_ROTATE, b.x, b.y, b.type, (b.dir + 1) % 4));
             if (b.type == B_BELT) {
                 for (int l = 0; l < 2; l++) {
                     ItemCounts c{};
                     for (auto& it : b.lane[l]) c[it.item]++;
                     std::string s;
                     for (int i = 1; i < I_COUNT; i++)
-                        if (c[i]) s += (s.empty() ? "" : ", ") + std::to_string(c[i]) + " " + itemName(i, g.faction);
+                        if (c[i]) s += (s.empty() ? "" : ", ") + std::to_string(c[i]) + " " + itemName(i, g.my().faction);
                     ImGui::TextWrapped(l == 0 ? tr("Left lane: %s") : tr("Right lane: %s"), s.empty() ? tr("empty") : s.c_str());
                 }
-                if (ImGui::Button(tr("Empty belt"))) {
-                    int n = g.clearBelt(a.selB);
-                    g.notify(trf("%d items back to the HQ.", n));
-                }
+                if (ImGui::Button(tr("Empty belt"))) a.cmd(tileCmd(CMD_CLEARBELT, b.x, b.y, 0));
                 ImGui::SameLine();
-                if (ImGui::Button(tr("Empty whole line"))) {
-                    int n = g.clearBeltLine(a.selB);
-                    g.notify(trf("Line emptied: %d items back to the HQ.", n));
-                }
+                if (ImGui::Button(tr("Empty whole line"))) a.cmd(tileCmd(CMD_CLEARBELT, b.x, b.y, 1));
                 ImGui::TextDisabled(tr("A belt joining from the side fills the near lane."));
-            } else ImGui::Text(tr("Holding: %s"), b.held == I_NONE ? "-" : itemName(b.held, g.faction));
+            } else ImGui::Text(tr("Holding: %s"), b.held == I_NONE ? "-" : itemName(b.held, g.my().faction));
         } else if (b.type == B_ASSEMBLY) {
-            const char* cur = (b.design >= 0 && b.design < (int)g.designs.size()) ? g.designs[b.design].name.c_str() : tr("(none)");
+            const char* cur = (b.design >= 0 && b.design < (int)g.my().designs.size()) ? g.my().designs[b.design].name.c_str() : tr("(none)");
             ImGui::Text(tr("Producing:"));
             if (ImGui::BeginCombo("##design", cur)) {
-                for (int i = 0; i < (int)g.designs.size(); i++) {
-                    DesignStats s = computeStats(g.designs[i], g.tech, g.faction);
-                    std::string l = g.designs[i].name + " [" + kindName(g.designs[i].kind) + "]";
+                for (int i = 0; i < (int)g.my().designs.size(); i++) {
+                    DesignStats s = computeStats(g.my().designs[i], g.my().tech, g.my().faction);
+                    std::string l = g.my().designs[i].name + " [" + kindName(g.my().designs[i].kind) + "]";
                     if (!s.errors.empty()) l += std::string("  ") + tr("(not buildable)");
-                    if (ImGui::Selectable(l.c_str(), b.design == i)) {
-                        if (b.design != i) { b.prodEff = 0.6f; b.working = false; b.progress = 0; }
-                        b.design = i;
-                    }
+                    if (ImGui::Selectable(l.c_str(), b.design == i)) a.cmd(tileCmd(CMD_BUILDDESIGN, b.x, b.y, i));
                 }
                 ImGui::EndCombo();
             }
@@ -353,42 +355,34 @@ static void inspector(App& a) {
             ImGui::Text(tr("Line efficiency %d%%"), (int)(b.prodEff * 100));
             if (b.working) ImGui::ProgressBar(b.progress, ImVec2(-1, 0));
             else if (b.designValid) {
-                ImGui::Text(tr("Parts (labour cost %d %s):"), b.moneyCost, currencyName(g.faction));
+                ImGui::Text(tr("Parts (labour cost %d %s):"), b.moneyCost, currencyName(g.my().faction));
                 for (int i = 1; i < I_COUNT; i++)
                     if (b.need[i] > 0) itemRow(g, i, b.in[i], b.need[i]);
             }
-            if (b.design >= 0 && b.design < (int)g.designs.size()) {
-                DesignStats s = computeStats(g.designs[b.design], g.tech, g.faction);
+            if (b.design >= 0 && b.design < (int)g.my().designs.size()) {
+                DesignStats s = computeStats(g.my().designs[b.design], g.my().tech, g.my().faction);
                 for (auto& e : s.errors) ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%s", e.c_str());
             }
-            ImGui::TextDisabled(tr("Feed parts with belts/inserters.\nVehicles exit on the south-east side."));
+            ImGui::TextDisabled(tr("Feed parts with belts/inserters.\nVehicles exit on the south-east side.")); // (side 1's camera is turned round too)
         } else if (isMachine(b.type)) {
             auto rs = recipesFor(b.type);
-            const char* cur = b.recipe >= 0 ? itemName(RECIPES[b.recipe].out, g.faction) : tr("(none)");
+            const char* cur = b.recipe >= 0 ? itemName(RECIPES[b.recipe].out, g.my().faction) : tr("(none)");
             ImGui::Text(tr("Recipe:"));
             if (ImGui::BeginCombo("##recipe", cur)) {
                 for (int r : rs) {
                     const Recipe& R = RECIPES[r];
-                    bool locked = R.gunTier > g.tech.gunTier;
-                    std::string l = itemName(R.out, g.faction);
+                    bool locked = R.gunTier > g.my().tech.gunTier;
+                    std::string l = itemName(R.out, g.my().faction);
                     if (locked) l = trf("%s (locked)", l.c_str());
-                    if (ImGui::Selectable(l.c_str(), b.recipe == r, locked ? ImGuiSelectableFlags_Disabled : 0)) {
-                        if (b.recipe != r) {
-                            b.recipe = r;
-                            b.limit = defaultLimit(R.out);
-                            b.working = false;
-                            b.progress = 0;
-                            b.prodEff = 0.6f;
-                            b.in.fill(0);
-                        }
-                    }
+                    if (ImGui::Selectable(l.c_str(), b.recipe == r, locked ? ImGuiSelectableFlags_Disabled : 0) && b.recipe != r)
+                        a.cmd(tileCmd(CMD_RECIPE, b.x, b.y, r));
                 }
                 ImGui::EndCombo();
             }
             if (b.recipe >= 0) {
                 const Recipe& R = RECIPES[b.recipe];
                 ImGui::Text(tr("Status: %s"), tr(b.status)); // b.status stays English (draw.cpp reads it)
-                ImGui::Text(tr("Line efficiency %d%%   Workforce %d%%"), (int)(b.prodEff * 100), (int)(g.workEff() * 100));
+                ImGui::Text(tr("Line efficiency %d%%   Workforce %d%%"), (int)(b.prodEff * 100), (int)(g.workEff(g.me) * 100));
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(tr("Lines get better with practice: +2%% per item made, up to 100%%.\nChanging the recipe resets it to 60%%."));
                 ImGui::ProgressBar(b.working ? b.progress : 0.0f, ImVec2(-1, 0));
@@ -397,19 +391,26 @@ static void inspector(App& a) {
                 ImGui::Text(tr("Output:"));
                 itemRow(g, R.out, b.out[R.out]);
                 ImGui::SetNextItemWidth(ui(140));
-                ImGui::SliderInt(tr("HQ stock limit"), &b.limit, 0, 200, b.limit == 0 ? tr("no limit") : "%d");
+                // (the order changes the limit a moment later in a versus game: show the dragged value meanwhile)
+                if (a.limitEditB == a.selB && a.limitEdit == b.limit && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) a.limitEditB = -1;
+                int lim = a.limitEditB == a.selB ? a.limitEdit : b.limit;
+                if (ImGui::SliderInt(tr("HQ stock limit"), &lim, 0, 200, lim == 0 ? tr("no limit") : "%d")) {
+                    a.limitEditB = a.selB;
+                    a.limitEdit = lim;
+                    a.cmd(tileCmd(CMD_LIMIT, b.x, b.y, lim));
+                }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(tr("Pause this machine while the HQ warehouse holds at least this many %s.\n"
                                       "Stops lines that end in the HQ from overproducing and eating raw materials.\n"
-                                      "HQ currently holds %d."), itemName(R.out, g.faction), g.stock[R.out]);
-                float perMin = 60.0f / R.time * R.outN * b.prodEff * g.workEff();
+                                      "HQ currently holds %d."), itemName(R.out, g.my().faction), g.my().stock[R.out]);
+                float perMin = 60.0f / R.time * R.outN * b.prodEff * g.workEff(g.me);
                 ImGui::TextDisabled(tr("~%.1f per minute at current efficiency"), perMin);
             }
         }
         if (b.type != B_HQ) {
             ImGui::Separator();
             if (ImGui::Button(tr("Demolish (50% refund)"))) {
-                g.demolish(a.selB, true);
+                a.cmd(tileCmd(CMD_DEMOLISH, b.x, b.y));
                 a.selB = -1;
             }
         }
@@ -422,7 +423,7 @@ static void inspector(App& a) {
         for (auto& kv : counts) ImGui::BulletText("%dx %s", kv.second, kv.first.c_str());
         {   // infantry orders: dig in, take cover
             int infSel = 0;
-            for (auto& u : g.units) if (u.selected && u.team == 0 && u.kind == UK_INF) infSel++;
+            for (auto& u : g.units) if (u.selected && u.team == g.me && u.kind == UK_INF) infSel++;
             if (infSel > 0) {
                 if (ImGui::Button(tr("Dig foxholes (G)"))) orderDigSelected(a);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("Each man digs a foxhole where he stands (about 20 s).\nDug-in men are hard to hit and hard to spot. Moving off leaves the holes for later."));
@@ -435,19 +436,19 @@ static void inspector(App& a) {
             std::vector<int> rifles;
             for (int i = 0; i < (int)g.units.size(); i++) {
                 const Unit& u = g.units[i];
-                if (u.selected && u.alive && u.team == 0 && u.kind == UK_INF && u.w1 == W_RIFLE) rifles.push_back(i);
+                if (u.selected && u.alive && u.team == g.me && u.kind == UK_INF && u.w1 == W_RIFLE) rifles.push_back(i);
             }
+            auto idsOf = [&](int type) {
+                Cmd c = makeCmd(type);
+                for (int i : rifles) c.ids.push_back(g.units[i].id);
+                return c;
+            };
             if (rifles.size() == 1 && g.units[rifles[0]].men >= 2) {
-                if (ImGui::Button(tr("Split squad"))) {
-                    if (g.splitSquad(rifles[0])) g.notify(tr("Squad split: the new half moves out to the flank."), Color(0.7f, 0.9f, 0.7f));
-                }
+                if (ImGui::Button(tr("Split squad"))) a.cmd(idsOf(CMD_SPLIT));
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("Half the men form a second squad beside this one."));
             }
             if (rifles.size() >= 2) {
-                if (ImGui::Button(tr("Merge squads"))) {
-                    if (g.mergeSquads(rifles)) g.notify(tr("Squads merged."), Color(0.7f, 0.9f, 0.7f));
-                    else g.notify(tr("Can't merge: a squad has at most 10 men."), Color(1, 0.6f, 0.4f));
-                }
+                if (ImGui::Button(tr("Merge squads"))) a.cmd(idsOf(CMD_MERGE));
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("The selected rifle squads become one (up to 10 men)."));
             }
         }
@@ -486,7 +487,7 @@ static void inspector(App& a) {
                     if (u.immobile) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), tr("Immobilised"));
                     if (u.gunOut) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), tr("Main gun unmanned"));
                 }
-                ImGui::Text(tr("Weapon: %s"), u.w1 >= W_GUN1 ? gunName(u.w1 - W_GUN1 + 1, g.faction) : tr(WEAPONS[u.w1].name));
+                ImGui::Text(tr("Weapon: %s"), u.w1 >= W_GUN1 ? gunName(u.w1 - W_GUN1 + 1, g.sd[u.team].faction) : tr(WEAPONS[u.w1].name));
                 ImGui::Text(tr("Penetration %d mm, range %d"), (int)WEAPONS[u.w1].pen, (int)WEAPONS[u.w1].range);
                 ImGui::Text(u.towed ? tr("Speed %.2f tiles/s (towed by truck)") : tr("Speed %.2f tiles/s"), u.speed);
             }
@@ -506,8 +507,8 @@ static void logisticsWindow(App& a) {
     ImGui::TextWrapped(tr("Order a train of wagons. It arrives on the railway at the west edge and unloads each wagon into "
                        "the unloading platforms set to that cargo."));
     const char* st[] = {tr("At the depot - ready to order"), tr("Dispatched"), tr("Arriving"), tr("Unloading"), tr("Departing")};
-    ImGui::Text(tr("Train: %s"), st[g.train.state]);
-    if (g.train.state == 1) { ImGui::SameLine(); ImGui::Text("(%s)", fmtTime(g.train.timer).c_str()); }
+    ImGui::Text(tr("Train: %s"), st[g.my().train.state]);
+    if (g.my().train.state == 1) { ImGui::SameLine(); ImGui::Text("(%s)", fmtTime(g.my().train.timer).c_str()); }
     if (ImGui::BeginTable("ord", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn(tr("Cargo"), ImGuiTableColumnFlags_WidthFixed, 170);
         ImGui::TableSetupColumn(tr("Price/unit"));
@@ -516,14 +517,14 @@ static void logisticsWindow(App& a) {
         ImGui::TableHeadersRow();
         for (int i = 1; i < I_COUNT; i++) {
             if (ITEMS[i].importPrice <= 0) continue;
-            if (i >= I_GUN1 && i - I_GUN1 + 1 > g.tech.gunTier) continue;
+            if (i >= I_GUN1 && i - I_GUN1 + 1 > g.my().tech.gunTier) continue;
             int* n = nullptr;
-            for (auto& p : g.trainOrder) if (p.first == i) n = &p.second;
+            for (auto& p : g.my().trainOrder) if (p.first == i) n = &p.second;
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::ColorButton("##c", V4(ITEMS[i].col), ImGuiColorEditFlags_NoTooltip, ImVec2(ui(10), ui(10)));
             ImGui::SameLine();
-            ImGui::Text("%s", itemName(i, g.faction));
+            ImGui::Text("%s", itemName(i, g.my().faction));
             ImGui::TableNextColumn();
             ImGui::Text("%d", ITEMS[i].importPrice);
             ImGui::TableNextColumn();
@@ -531,32 +532,31 @@ static void logisticsWindow(App& a) {
             ImGui::TableNextColumn();
             ImGui::PushID(i);
             int v = n ? *n : 0;
-            if (ImGui::SmallButton("-") && v > 0) v--;
+            if (ImGui::SmallButton("-") && v > 0) a.cmd(makeCmd(CMD_TRAINADD, i, -1));
             ImGui::SameLine();
             ImGui::Text("%d", v);
             ImGui::SameLine();
             int total = 0;
-            for (auto& p : g.trainOrder) total += p.second;
-            if (ImGui::SmallButton("+") && total < 8) v++;
+            for (auto& p : g.my().trainOrder) total += p.second;
+            if (ImGui::SmallButton("+") && total < 8) a.cmd(makeCmd(CMD_TRAINADD, i, 1));
             ImGui::PopID();
-            if (n) *n = v;
-            else if (v > 0) g.trainOrder.push_back({(Item)i, v});
         }
         ImGui::EndTable();
     }
     int total = 0;
-    for (auto& p : g.trainOrder) total += p.second;
-    ImGui::Text(tr("Wagons %d/8   Cost: %d %s (incl. 40 freight)"), total, g.trainOrderCost(), currencyName(g.faction));
-    ImGui::BeginDisabled(g.train.state != 0);
-    if (ImGui::Button(tr("Order train"), ImVec2(ui(160), 0))) g.orderTrain();
+    for (auto& p : g.my().trainOrder) total += p.second;
+    ImGui::Text(tr("Wagons %d/8   Cost: %d %s (incl. 40 freight)"), total, g.trainOrderCost(g.me), currencyName(g.my().faction));
+    ImGui::BeginDisabled(g.my().train.state != 0);
+    if (ImGui::Button(tr("Order train"), ImVec2(ui(160), 0))) a.cmd(makeCmd(CMD_TRAINGO));
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::Checkbox(tr("Standing order (repeat)"), &g.trainRepeat);
+    bool rep = g.my().trainRepeat;
+    if (ImGui::Checkbox(tr("Standing order (repeat)"), &rep)) a.cmd(makeCmd(CMD_TRAINREPEAT, rep ? 1 : 0));
     ImGui::Separator();
     ImGui::Text(tr("Platforms:"));
     int np = 0;
     for (auto& b : g.buildings)
-        if (b.alive && b.type == B_PLATFORM) {
+        if (b.alive && b.type == B_PLATFORM && b.owner == g.me) {
             np++;
             itemRow(g, b.filter, b.out[b.filter], PLATFORM_CAP);
         }
@@ -569,25 +569,16 @@ static void labourWindow(App& a) {
     Game& g = a.g;
     ImGui::SetNextWindowPos(ImVec2(ui(240), ui(120)), uiCond("labour"));
     if (!ImGui::Begin(trw("Labour").c_str(), &a.showLabour, ImGuiWindowFlags_AlwaysAutoResize)) { ImGui::End(); return; }
-    int need = g.workersNeeded();
-    ImGui::Text(tr("Factory workers employed: %d"), g.workers);
+    int need = g.workersNeeded(g.me);
+    ImGui::Text(tr("Factory workers employed: %d"), g.my().workers);
     ImGui::Text(tr("Workers needed by machines: %d"), need);
-    ImGui::Text(tr("Workforce efficiency: %d%%"), (int)(g.workEff() * 100));
-    ImGui::TextDisabled(tr("Wage: 2 %s per worker per minute"), currencyName(g.faction));
+    ImGui::Text(tr("Workforce efficiency: %d%%"), (int)(g.workEff(g.me) * 100));
+    ImGui::TextDisabled(tr("Wage: 2 %s per worker per minute"), currencyName(g.my().faction));
     ImGui::Spacing();
-    if (ImGui::Button(tr("Hire 5 workers (40)"))) {
-        if (g.money >= 40) { g.money -= 40; g.workers += 5; }
-        else g.notify(tr("Not enough money."), Color(1, 0.5f, 0.4f));
-    }
+    if (ImGui::Button(tr("Hire 5 workers (40)"))) a.cmd(makeCmd(CMD_HIRE, 0));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Hire to match need"))) {
-        int miss = std::max(0, need - g.workers);
-        int cost = miss * 8;
-        if (miss == 0) g.notify(tr("Already fully staffed."));
-        else if (g.money >= cost) { g.money -= cost; g.workers += miss; }
-        else g.notify(trf("Not enough money (%d).", cost), Color(1, 0.5f, 0.4f));
-    }
-    if (ImGui::Button(tr("Dismiss 5 workers")) && g.workers >= 5) g.workers -= 5;
+    if (ImGui::Button(tr("Hire to match need"))) a.cmd(makeCmd(CMD_HIRE, 1));
+    if (ImGui::Button(tr("Dismiss 5 workers")) && g.my().workers >= 5) a.cmd(makeCmd(CMD_HIRE, 2));
     ImGui::Separator();
     ImGui::TextWrapped(tr("Machines without enough workers all slow down equally. Each production line also has its own "
                        "efficiency that improves as it keeps making the same thing."));
@@ -601,46 +592,46 @@ static void armoryWindow(App& a) {
     ImGui::SetNextWindowSize(ImVec2(ui(480), 0), uiCond("armory"));
     if (!ImGui::Begin(trw("Armory & Recruitment").c_str(), &a.showArmory)) { ImGui::End(); return; }
     ImGui::SeparatorText(tr("Recruit (arms come from the armory stock)"));
-    bool de = g.faction == F_GERMANY;
+    bool de = g.my().faction == F_GERMANY;
     char l[256];
-    for (int i = 0; i < (int)g.squads.size(); i++) {
-        const SquadDesign& sd = g.squads[i];
+    for (int i = 0; i < (int)g.my().squads.size(); i++) {
+        const SquadDesign& sd = g.my().squads[i];
         ItemCounts need{};
         squadItems(sd, need);
         std::string arms;
         bool have = true;
         for (int k = 1; k < I_COUNT; k++)
             if (need[k] > 0) {
-                arms += (arms.empty() ? "" : " + ") + std::to_string(need[k]) + "x " + itemName(k, g.faction);
-                if (g.stock[k] < need[k]) have = false;
+                arms += (arms.empty() ? "" : " + ") + std::to_string(need[k]) + "x " + itemName(k, g.my().faction);
+                if (g.my().stock[k] < need[k]) have = false;
             }
         std::string why = squadProblem(sd);
         std::string menS = trn((int)sd.men.size(), "%d man", "%d men");
         snprintf(l, sizeof l, "%s - %s\n%s + %d%s%s##sq%d", sd.name.c_str(), menS.c_str(), why.empty() ? arms.c_str() : why.c_str(),
                  squadMoney(sd), have ? "" : "  ", have ? "" : tr("(short of arms)"), i);
         ImGui::BeginDisabled(!why.empty());
-        if (ImGui::Button(l, ImVec2(-1, 0))) g.recruit(i);
+        if (ImGui::Button(l, ImVec2(-1, 0))) a.cmd(makeCmd(CMD_RECRUIT, i));
         ImGui::EndDisabled();
     }
     if (ImGui::SmallButton(tr("Design squads..."))) { a.showDesign = true; a.bureauMode = 1; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("In the Design Bureau: place the men and hand out the weapons."));
     ImGui::SeparatorText(tr("Motor pool"));
     snprintf(l, sizeof l, tr("Buy truck (%s) - 250"), de ? "Opel Blitz" : "ZiS-5");
-    if (ImGui::Button(l, ImVec2(-1, 0))) g.buyTruck();
+    if (ImGui::Button(l, ImVec2(-1, 0))) a.cmd(makeCmd(CMD_TRUCK));
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped(tr("Each truck tows one AT gun (4x faster). Trucks: %d, in use %d"), g.trucks, g.trucksUsed);
+    ImGui::TextWrapped(tr("Each truck tows one AT gun (4x faster). Trucks: %d, in use %d"), g.my().trucks, g.my().trucksUsed);
     ImGui::PopStyleColor();
     ImGui::SeparatorText(tr("Armory stock"));
     int shown = 0;
     for (int i = 1; i < I_COUNT; i++) {
-        if (g.stock[i] <= 0) continue;
+        if (g.my().stock[i] <= 0) continue;
         shown++;
         ImGui::PushID(i);
-        itemRow(g, i, g.stock[i]);
+        itemRow(g, i, g.my().stock[i]);
         ImGui::SameLine(ui(260));
-        if (ImGui::SmallButton(tr("Sell 1"))) { g.stock[i]--; g.money += ITEMS[i].sellPrice; }
+        if (ImGui::SmallButton(tr("Sell 1"))) a.cmd(makeCmd(CMD_SELL, i, 1));
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Sell all"))) { g.money += ITEMS[i].sellPrice * g.stock[i]; g.stock[i] = 0; }
+        if (ImGui::SmallButton(tr("Sell all"))) a.cmd(makeCmd(CMD_SELL, i, -1));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("%d each"), ITEMS[i].sellPrice);
         ImGui::PopID();
     }
@@ -662,14 +653,14 @@ static void intelWindow(App& a) {
         ImGui::TextDisabled(tr("The next wave comes on schedule, beaten or not."));
     }
     ImGui::TextColored(ImVec4(1, 0.8f, 0.5f, 1), tr("Wave %d expected in %s"), g.wave.number, fmtTime(g.wave.timer).c_str());
-    ImGui::Text(tr("Enemy: %s"), factionName(g.enemyFaction));
+    ImGui::Text(tr("Enemy: %s"), factionName(g.foe().faction));
     std::map<int, int> c;
     for (int e : g.wave.intel) c[e]++;
     for (auto& kv : c) {
         const EnemyDef& e = ENEMIES[kv.first];
-        ImGui::BulletText("%dx %s", kv.second, enemyName(kv.first, g.enemyFaction));
+        ImGui::BulletText("%dx %s", kv.second, enemyName(kv.first, g.foe().faction));
         if (e.vehicle) {
-            ArmorSet A = enemyArmor(kv.first, g.enemyFaction);
+            ArmorSet A = enemyArmor(kv.first, g.foe().faction);
             ImGui::TextDisabled("     %s", trf("front %d@%d deg (%d LOS), side %d@%d deg, %s", (int)A.hf.t, (int)A.hf.a, (int)losThickness(A.hf),
                                 (int)A.hs.t, (int)A.hs.a, tr(WEAPONS[e.w1].name)).c_str());
         }
@@ -677,7 +668,7 @@ static void intelWindow(App& a) {
     int maxArmor = 0, maxSide = 0;
     for (int e : g.wave.intel)
         if (ENEMIES[e].vehicle) {
-            ArmorSet A = enemyArmor(e, g.enemyFaction);
+            ArmorSet A = enemyArmor(e, g.foe().faction);
             maxArmor = std::max(maxArmor, (int)losThickness(A.hf));
             maxSide = std::max(maxSide, (int)losThickness(A.hs));
         }
@@ -689,12 +680,7 @@ static void intelWindow(App& a) {
     }
     if (!g.wave.active()) {
         ImGui::Spacing();
-        if (ImGui::Button(tr("We are ready - attack now"))) {
-            int bonus = (int)(g.wave.timer * 0.5f);
-            g.money += bonus;
-            g.notify(trf("Early engagement bonus: %d", bonus), Color(0.6f, 1, 0.6f));
-            g.wave.timer = 0.01f;
-        }
+        if (ImGui::Button(tr("We are ready - attack now"))) a.cmd(makeCmd(CMD_EARLYWAVE));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("Skip the wait. Bonus: half a coin per second skipped."));
     }
     ImGui::End();
@@ -765,8 +751,8 @@ static void messageLog(App& a) {
     // bottom left, but to the right of the build palette so the two never overlap
     float x = ui(272), lh = ImGui::GetTextLineHeightWithSpacing();
     float y = io.DisplaySize.y - lh - ui(6);
-    for (int i = (int)a.g.log.size() - 1; i >= 0; i--) {
-        Message& m = a.g.log[i];
+    for (int i = (int)a.g.my().log.size() - 1; i >= 0; i--) {
+        Message& m = a.g.my().log[i];
         float al = std::clamp(1.0f - (m.t - 12.0f) / 3.0f, 0.0f, 1.0f);
         if (al <= 0) continue;
         dl->AddText(ImVec2(x + 1, y + 1), IM_COL32(0, 0, 0, (int)(220 * al)), m.text.c_str());
@@ -779,7 +765,8 @@ void drawUI(App& a) {
     Game& g = a.g;
     topBar(a);
     buildPalette(a);
-    if (a.showIntel) intelWindow(a);
+    if (a.showIntel && !g.versus) intelWindow(a);
+    if (a.showResearch && g.versus) researchWindow(a);
     if (a.showLogistics) logisticsWindow(a);
     if (a.showLabour) labourWindow(a);
     if (a.showArmory) armoryWindow(a);
@@ -788,13 +775,13 @@ void drawUI(App& a) {
     if (a.showOptions) optionsWindow(a);
     inspector(a);
     messageLog(a);
-    if (a.speed == 0) {
+    if (a.speed == 0 && !g.versus) {
         ImGuiIO& io = ImGui::GetIO();
         const char* t = tr("PAUSED (Space)");
         ImVec2 ts = ImGui::CalcTextSize(t);
         ImGui::GetBackgroundDrawList()->AddText(ImVec2(io.DisplaySize.x * 0.5f - ts.x * 0.5f, ui(52)), IM_COL32(255, 220, 120, 255), t);
     }
-    if (g.gameOver) {
+    if (g.gameOver && !g.versus) { // (versus: versusOverlay)
         ImGuiIO& io = ImGui::GetIO();
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::Begin(trw("Defeat").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
@@ -805,7 +792,7 @@ void drawUI(App& a) {
         if (ImGui::Button(tr("Main menu"), ImVec2(ui(200), 0))) a.screen = SCR_MENU;
         ImGui::End();
     }
-    if (g.victory && !g.victoryShown) {
+    if (g.victory && !g.victoryShown && !g.versus) {
         ImGuiIO& io = ImGui::GetIO();
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::Begin(trw("Victory").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
