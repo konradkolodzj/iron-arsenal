@@ -523,6 +523,12 @@ bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input) {
 
 // ------------------------------------------------------------------ main
 int main(int argc, char** argv) {
+#if defined(_MSC_VER) && defined(_M_X64)
+    // The C runtime picks FMA3 versions of sin, cos, exp, pow... on CPUs that have FMA3, and they can differ
+    // from the plain versions in the last bit. A versus game needs both computers to get exactly the same
+    // numbers, so every CPU uses the plain versions.
+    _set_FMA3_enable(0);
+#endif
     if (argc >= 4 && std::strcmp(argv[1], "--nettest") == 0) return runNetTest(argc, argv); // declared in net.h
 #if defined(_MSC_VER)
     if (argc >= 2 && argv[1][0] == '-') SetUnhandledExceptionFilter(crashFilter);

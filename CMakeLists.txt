@@ -7,6 +7,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
+if(MSVC)
+  # The C/C++ runtime goes into the exe (/MT): the game runs without the Visual C++ Redistributable, and
+  # both players of a versus game use the same maths code, not whatever version their Windows has.
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 

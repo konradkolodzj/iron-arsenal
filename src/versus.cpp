@@ -14,7 +14,8 @@
 #include "net.h"
 
 // both games must have this, the same operating system and the same build of the simulation
-static const char* VS_VERSION = "1";
+// (2: the C runtime is linked into the exe and its FMA3 maths is off, see main(): results differ from 1)
+static const char* VS_VERSION = "2";
 
 static std::string platformName() {
     std::string p =
@@ -660,6 +661,7 @@ bool vsTestJoin(App& a, const std::string& code) {
 bool vsTestAccept(App& a, const std::string& code) { return a.vs->net.accept(cleanCode(code.c_str())); }
 void vsTestPump(App& a) { if (a.vs) pump(a); }
 void vsTestLeave(App& a) { leaveVersus(a); }
+bool vsTestInStep(App& a) { return a.vs && !a.vs->ls.bad && a.vs->ls.desyncTick < 0; }
 std::string vsTestStatus(App& a, bool& playing, bool& failed, int& done, int& matched) {
     playing = failed = false;
     done = matched = 0;

@@ -66,6 +66,12 @@ cmake --build build --config Release
 Tip: if the folder path is very long, MSBuild can fail with `FTK1011`. Put the build folder
 on a short path, for example `cmake -S . -B C:\b\ironarsenal`.
 
+The exe is self-contained: the C++ runtime is linked in (`/MT`), so it runs on any 64-bit
+Windows 10/11 PC without the Visual C++ Redistributable. To play versus with a friend, send them
+the same exe you play with. The simulation must give exactly the same results on both computers:
+games of different versions refuse to connect, and two builds made with different compilers
+could drift apart (the game then stops with "Out of step").
+
 ### Linux (Debian/Ubuntu)
 ```bash
 sudo apt install build-essential cmake git libgl1-mesa-dev xorg-dev

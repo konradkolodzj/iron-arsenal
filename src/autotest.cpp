@@ -1858,6 +1858,7 @@ bool vsTestAccept(App& a, const std::string& code);
 void vsTestPump(App& a);
 void vsTestLeave(App& a);
 std::string vsTestStatus(App& a, bool& playing, bool& failed, int& done, int& matched);
+bool vsTestInStep(App& a);
 std::string vsTestCode(App& a);
 extern int g_vsTickLimit;
 
@@ -1917,6 +1918,12 @@ void runMpNet(App& a, GLFWwindow* win, Batch& batch, const char* role, const cha
         float dt = (float)(now - last);
         last = now;
         std::string st = vsTestStatus(a, playing, failed, done, matched);
+        if (failed && reached >= 0 && vsTestInStep(a)) {
+            // the other game reached the end first and closed: fine, as long as the two stayed in step
+            ok = matched >= LIMIT / LS_HASH_EVERY - 2;
+            LOGF("[%.1f] the other game finished first: %s\n", now, st.c_str());
+            break;
+        }
         if (failed) { LOGF("[%.1f] FAILED: %s\n", now, st.c_str()); break; }
         if (!playing) vsTestPump(a);
         else {
