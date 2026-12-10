@@ -42,7 +42,7 @@ struct App {
     int lastBeltX = -1, lastBeltY = -1;
     bool panning = false, orbiting = false;
     // graphics options (saved in iron_arsenal.cfg)
-    int shadows = 2;        // 0 off, 1 soft blobs, 2 real-time (projected from the sun)
+    int shadows = 2;        // 0 off, 1 soft blobs, 2 real-time (projected from the sun); classic graphics only
     bool scenery = true;    // farms and woods outside the map
     bool showOptions = false;
     // order feedback: markers that pop up where units were sent, right-drag to set the facing

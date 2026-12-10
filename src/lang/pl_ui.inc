@@ -34,6 +34,16 @@
 
 // ---- options
 {"Graphics", "Grafika"},
+{"Realistic graphics", "Realistyczna grafika"},
+{"Photo-scanned materials, sun shadows, ambient occlusion, sky light, haze and bloom.\nNeeds a graphics card with OpenGL 3.3.",
+ "Materiały ze skanów zdjęć, cienie od słońca, okluzja otoczenia, światło nieba, mgiełka i poświata.\nWymaga karty graficznej z OpenGL 3.3."},
+{"Not available: this graphics driver lacks OpenGL 3.3.", "Niedostępne: ten sterownik grafiki nie ma OpenGL 3.3."},
+{"Low", "Niska"},
+{"Medium", "Średnia"},
+{"High", "Wysoka"},
+{"Quality", "Jakość"},
+{"Low: smaller shadow map, no anti-aliasing or ambient occlusion.\nHigh: 4x anti-aliasing, sharp shadows, ambient occlusion.",
+ "Niska: mniejsza mapa cieni, bez wygładzania krawędzi i okluzji otoczenia.\nWysoka: wygładzanie 4x, ostre cienie, okluzja otoczenia."},
 {"Off", "Wyłączone"},
 {"Soft blobs (fastest)", "Miękkie plamy (najszybsze)"},
 {"Real-time from the sun", "Dynamiczne (od słońca)"},

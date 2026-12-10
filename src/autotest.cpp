@@ -1953,3 +1953,48 @@ void runMpNet(App& a, GLFWwindow* win, Batch& batch, const char* role, const cha
     LOG = nullptr;
     (void)win; (void)batch;
 }
+
+// ------------------------------------------------------------------ bench
+// Frame times of the classic renderer and each realistic quality, from a few camera views.
+#include "realistic.h"
+void runBench(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
+    std::string dir = dirC;
+    LOG = fopen((dir + "/bench.log").c_str(), "w");
+    if (!LOG) return;
+    a.startGame(F_GERMANY, TEST_SEED);
+    a.showHelp = false;
+    a.showIntel = false;
+    a.speed = 0;
+    glfwSwapInterval(0);
+    int fbw = 0, fbh = 0;
+    glfwGetFramebufferSize(win, &fbw, &fbh);
+    LOGF("%s\n%dx%d\n", realInfo().c_str(), fbw, fbh);
+    struct View { const char* name; float tx, ty, yaw, pitch, zoom; };
+    const View views[] = {
+        {"factory", 18, 14, 0.7853982f, 0.72f, 0.8f},
+        {"village", 50, 30, 0.5f, 0.62f, 1.4f},
+        {"far", 40, 30, 0.7853982f, 0.5f, 0.3f},
+    };
+    const char* qn[3] = {"low", "medium", "high"};
+    for (const View& v : views) {
+        a.cam.tx = v.tx; a.cam.ty = v.ty; a.cam.yaw = v.yaw; a.cam.pitch = v.pitch; a.cam.zoom = v.zoom;
+        for (int m = -1; m < 3; m++) {
+            g_real.on = m >= 0 && realReady();
+            if (m >= 0 && !g_real.on) continue;
+            if (m >= 0) g_real.quality = m;
+            for (int i = 0; i < 20; i++) frame(a, win, batch, 0.0f, false);
+            glFinish();
+            double t0 = glfwGetTime();
+            const int N = 120;
+            for (int i = 0; i < N; i++) frame(a, win, batch, 0.0f, false);
+            glFinish();
+            double ms = (glfwGetTime() - t0) * 1000.0 / N;
+            LOGF("%-8s %-8s %6.2f ms  %5.0f fps\n", v.name, m < 0 ? "classic" : qn[m], ms, 1000.0 / ms);
+            fflush(LOG);
+        }
+    }
+    g_real.on = true;
+    g_real.quality = GQ_HIGH;
+    fclose(LOG);
+    LOG = nullptr;
+}

@@ -1,0 +1,4 @@
+# photo textures and the HDR sky: never touch their line endings
+*.jpg binary
+*.png binary
+*.hdr binary

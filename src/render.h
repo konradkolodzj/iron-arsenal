@@ -15,7 +15,12 @@ struct V2 {
     float x, y;
     float d = 0;
     float w = 1;
+    // the realistic renderer: the world point this was projected from (V2_WORLD), and a smooth normal (V2_NORMAL)
+    float px = 0, py = 0, pz = 0;
+    float nx = 0, ny = 0, nz = 1;
+    uint8_t flags = 0;
 };
+enum { V2_WORLD = 1, V2_NORMAL = 2 };
 
 constexpr float TILE_HW = 32.0f; // half tile width in pixels (zoom 1)
 constexpr float TILE_HH = 16.0f; // half tile height
@@ -57,6 +62,12 @@ struct Camera {
         ux = -sp * cy; uy = -sp * sy; uz = cp;
     }
     V2 toScreen(float gx, float gy, float z = 0) const {
+        V2 r = project(gx, gy, z);
+        r.px = gx; r.py = gy; r.pz = z;
+        r.flags = V2_WORLD;
+        return r;
+    }
+    V2 project(float gx, float gy, float z) const {
         if (shadow) {
             float h = std::max(0.0f, z);
             gx -= h * sdx; gy -= h * sdy; z = 0.006f;
@@ -133,7 +144,13 @@ enum DrawMode { DM_OPAQUE, DM_TRANSLUCENT, DM_2D, DM_SHADOW };
 
 class Batch {
 public:
-    void begin(int fbw, int fbh, int w, int h);
+    // world: the realistic renderer draws the 3D scene seen by this camera (the game view); 2D stays here
+    void begin(int fbw, int fbh, int w, int h, const Camera* world = nullptr);
+    void finish(); // end of the frame: the realistic scene, then the 2D overlay (classic: same as flush)
+    bool world() const { return world_ != nullptr; }
+    uint8_t emit = 0;      // realistic: 0 = lit by sun and sky, else unlit with brightness emit / 32 (fire, markers)
+    bool upNormal = false; // realistic: lit as if facing up (grass blades, ground decals)
+    uint8_t vflags = 0;    // realistic: 1 = standing still (photo textures may be mapped by world position)
     void mode(DrawMode m); // flushes, then switches depth state
     // untextured
     void tri(V2 a, V2 b, V2 c, Color col);
@@ -152,8 +169,14 @@ private:
     std::vector<Vtx> v_[TX_COUNT];
     size_t total_ = 0;
     DrawMode mode_ = DM_OPAQUE;
+    const Camera* world_ = nullptr;
     void push(int tex, V2 p, float u, float v, Color c);
+    bool worldTri(int tex, const V2& a, const V2& b, const V2& c, const float* uv, Color ca, Color cb, Color cc);
+    void setup2D();
 };
+
+// realistic renderer active for the frame being drawn: Iso::face/box don't bake the sun into the colours
+extern bool g_worldLit;
 
 // ---------------------------------------------------------------- isometric / 3D helpers
 struct P3 {
@@ -201,7 +224,8 @@ struct Iso {
     // textured building box: walls tiled per unit of length, v spans the full height
     void boxT(float x0, float y0, float x1, float y1, float z0, float z1, Color wall, int wallTex, Color roof, int roofTex);
     // shaded convex polygon in world space (lit by one sun); uv from local coords if given
-    void face(const P3* w, int n, Color c, int tex = TX_WHITE, const P3* local = nullptr);
+    // vn: smooth vertex normals for the realistic renderer (round things), else the face is flat
+    void face(const P3* w, int n, Color c, int tex = TX_WHITE, const P3* local = nullptr, const P3* vn = nullptr);
     // --- meshes in a local frame
     // loft between two rings of n local points (bottom ring a, top ring b); caps optional
     void loft(const Xf& f, const P3* a, const P3* b, int n, Color c, int tex, bool capA, bool capB);

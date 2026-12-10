@@ -8,6 +8,7 @@
 #include "app.h"
 #include "imgui.h"
 #include "lang.h"
+#include "realistic.h"
 
 static ImU32 U32(Color c) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a)); }
 static ImVec4 V4(Color c) { return ImVec4(c.r, c.g, c.b, c.a); }
@@ -154,6 +155,8 @@ void loadOptions(App& a) {
         if (!strcmp(key, "shadows")) a.shadows = std::clamp(v, 0, 2);
         else if (!strcmp(key, "scenery")) a.scenery = v != 0;
         else if (!strcmp(key, "lang")) g_lang = std::clamp(v, 0, LANG_COUNT - 1);
+        else if (!strcmp(key, "realistic")) g_real.on = v != 0;
+        else if (!strcmp(key, "quality")) g_real.quality = std::clamp(v, 0, 2);
     }
     fclose(f);
 }
@@ -161,7 +164,8 @@ void loadOptions(App& a) {
 void saveOptions(const App& a) {
     FILE* f = fopen("iron_arsenal.cfg", "w");
     if (!f) return;
-    fprintf(f, "shadows=%d\nscenery=%d\nlang=%d\n", a.shadows, a.scenery ? 1 : 0, g_lang);
+    fprintf(f, "shadows=%d\nscenery=%d\nlang=%d\nrealistic=%d\nquality=%d\n", a.shadows, a.scenery ? 1 : 0, g_lang, g_real.on ? 1 : 0,
+            g_real.quality);
     fclose(f);
 }
 
@@ -176,11 +180,25 @@ static void optionsWindow(App& a) {
         if (ImGui::RadioButton(langName(l), g_lang == l)) { g_lang = l; ch = true; }
     }
     ImGui::TextColored(ImVec4(1, 0.85f, 0.5f, 1), tr("Graphics"));
-    const char* sh[] = {tr("Off"), tr("Soft blobs (fastest)"), tr("Real-time from the sun")};
-    ImGui::SetNextItemWidth(ui(200));
-    ch |= ImGui::Combo(tr("Shadows"), &a.shadows, sh, 3);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(tr("Real-time: every building, tree, vehicle and soldier casts its true shadow.\nDraws the scene twice; pick blobs on a slow computer."));
+    ImGui::BeginDisabled(!realReady());
+    ch |= ImGui::Checkbox(tr("Realistic graphics"), &g_real.on);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", realReady() ? tr("Photo-scanned materials, sun shadows, ambient occlusion, sky light, haze and bloom.\nNeeds a graphics card with OpenGL 3.3.")
+                                            : tr("Not available: this graphics driver lacks OpenGL 3.3."));
+    if (g_real.on && realReady()) {
+        const char* qs[] = {tr("Low"), tr("Medium"), tr("High")};
+        ImGui::SetNextItemWidth(ui(200));
+        ch |= ImGui::Combo(tr("Quality"), &g_real.quality, qs, 3);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(tr("Low: smaller shadow map, no anti-aliasing or ambient occlusion.\nHigh: 4x anti-aliasing, sharp shadows, ambient occlusion."));
+    } else {
+        const char* sh[] = {tr("Off"), tr("Soft blobs (fastest)"), tr("Real-time from the sun")};
+        ImGui::SetNextItemWidth(ui(200));
+        ch |= ImGui::Combo(tr("Shadows"), &a.shadows, sh, 3);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(tr("Real-time: every building, tree, vehicle and soldier casts its true shadow.\nDraws the scene twice; pick blobs on a slow computer."));
+    }
     ch |= ImGui::Checkbox(tr("Countryside scenery (farms, woods)"), &a.scenery);
     if (ch) saveOptions(a);
     ImGui::TextDisabled(tr("Saved in iron_arsenal.cfg"));

@@ -15,9 +15,29 @@ server and no ports to open: you swap two codes over any chat. See [Multiplayer]
 **Languages: English and Polish (Polski).** The game starts in your computer's language. You can switch at
 any time with the buttons on the main menu or in Options, and the choice is saved in `iron_arsenal.cfg`.
 
-**Graphics.** Everything is drawn as lit, textured 3D meshes over a 112×52 map, seen through a free
-perspective camera you can rotate, tilt and zoom. A depth buffer handles the sorting, and all textures
-are generated at startup, so the game has no asset files.
+**Realistic graphics (this branch, `realistic`).** On top of the classic look below, the game can draw the
+battlefield with a modern renderer (OpenGL 3.3). It is on by default; *Options → Graphics* turns it off or sets
+its quality.
+- **Photo-scanned materials**: grass, dirt, mud, gravel, concrete, brick, corrugated iron, roofing, planks, steel,
+  paint, hessian and canvas, each with colour, normal and roughness maps. The game's own colours and patterns
+  (camouflage, windows, field types) still show through, so everything stays readable.
+- **Light from a real sky**: the sky is a photographed HDR panorama of farmland. It lights the scene (image-based
+  light) and shows in reflections, and its sun is turned to match the game's sun.
+- **Sun shadows** from a shadow map, so every building, tree, vehicle and soldier casts a crisp shadow onto
+  the ground and onto each other.
+- **Ambient occlusion** (darkening in corners and under things), physically based shading (rough
+  and metal surfaces), smooth shading on round parts (wheels, barrels, turrets, trees), and haze in the distance.
+- **HDR**: fire, muzzle flashes and tracers glow with bloom; a filmic tone curve and a slight colour grade.
+- **Quality**: *High* has 4× anti-aliasing, a 4096 shadow map and ambient occlusion. *Medium* has 2× and 2048.
+  *Low* has no anti-aliasing or ambient occlusion, and a 1536 shadow map.
+- It changes only how the game looks: the simulation is untouched, so this build plays versus against the
+  normal build.
+- The photos and the sky are in `assets/` (CC0, see `assets/CREDITS.md`). Without that folder, or on a driver
+  without OpenGL 3.3, the game falls back to the classic look.
+
+**Graphics (classic).** Everything is drawn as lit, textured 3D meshes over a 112×52 map, seen through a free
+perspective camera you can rotate, tilt and zoom. A depth buffer handles the sorting. The classic textures
+are generated at startup and need no asset files.
 - **Every game has its own battlefield** (everything east of the factory, 63 tiles deep), drawn from a
   random seed. The scouts' report at the start sums it up ("thick woods, heavily shelled; the road runs
   through 2 villages ...").
@@ -48,14 +68,19 @@ are generated at startup, so the game has no asset files.
 - The steam train has turning wheels and moving rods. It slows into the station and then pulls
   away, with smoke and steam.
 - There are smoke, muzzle flashes, burning wrecks, craters and trees.
-- **Shadows** (Options window): *Real-time* projects every building, tree, vehicle and soldier onto the
+- **Shadows** (Options window, classic graphics): *Real-time* projects every building, tree, vehicle and soldier onto the
   ground along the sun. A stencil buffer darkens each pixel only once, so overlapping shadows don't stack.
   *Soft blobs* is the cheap fallback, and *Off* turns shadows off. The setting is saved in `iron_arsenal.cfg`.
 
 ## Build
 
-Requirements: CMake 3.18+, a C++17 compiler, git (CMake downloads GLFW 3.4, Dear ImGui 1.91.5 and
-libjuice 1.7.6, the small ICE library behind multiplayer, MPL-2.0; all are built into the one exe).
+Requirements: CMake 3.18+, a C++17 compiler, git (CMake downloads GLFW 3.4, Dear ImGui 1.91.5,
+libjuice 1.7.6, the small ICE library behind multiplayer, MPL-2.0, and stb_image, which loads the photos;
+all are built into the one exe).
+
+The build copies `assets/` next to the exe. To give the game to someone, send the exe **with** its
+`assets` folder beside it (the game also looks in the current folder, and in the source folder it was
+built from).
 
 ### Windows (Visual Studio 2022/2026)
 ```powershell
@@ -333,7 +358,10 @@ different battles.
 | `src/squads.cpp` | infantry squad designs and the squad designer page |
 | `src/game.*` | factory simulation, trains, economy, waves |
 | `src/battle.cpp` | units, targeting, ballistics, shell paths through crew and modules |
-| `src/render.*` | batched OpenGL 1.1 renderer (depth buffer, per-texture batches), perspective camera, mesh helpers |
+| `src/render.*` | batched OpenGL 1.1 renderer (depth buffer, per-texture batches), perspective camera, mesh helpers; with realistic graphics it hands the world's triangles (with their world positions) to `realistic.cpp` and keeps only the screen overlays |
+| `src/realistic.*` | realistic graphics: shadow map, ambient occlusion, HDR scene with photo materials and sky light, bloom and tone mapping (OpenGL 3.3 shaders) |
+| `src/gl3.h` | the OpenGL 3.3 functions the realistic renderer loads at startup |
+| `assets/` | the photo textures and the HDR sky of the realistic graphics (CC0, `assets/CREDITS.md`) |
 | `src/tex.cpp` | procedural textures (grass, brick, camouflage, tracks, smoke...) |
 | `src/models.*` | 3D models: tanks, half-tracks, armoured cars, AT guns, trucks, soldiers, the train |
 | `src/draw.cpp` | world drawing: sky, ground, countryside, battlefield props, buildings, units, effects, 3D design preview |
@@ -350,7 +378,8 @@ different battles.
 
 ## Test modes
 
-All of these write a log (and some screenshots) into `<dir>`. They always run in English; add `--lang pl` (for
+All of these write a log (and some screenshots) into `<dir>`. They use realistic graphics at *High*; add
+`--classic` for the classic look or `--quality low|medium|high`. They always run in English; add `--lang pl` (for
 example `iron_arsenal --gallery <dir> --lang pl`) to run them in Polish, which also writes
 `lang_missing.log`, listing every text that was shown with no Polish translation.
 
@@ -366,6 +395,19 @@ example `iron_arsenal --gallery <dir> --lang pl`) to run them in Polish, which a
   splitting and merging a squad, and screenshots from several camera angles, close-ups of the ground, and four
   random battlefields seen from above (their scouts' reports and contents go into `autotest.log`). The tests
   all play on one fixed battlefield seed so their results can be compared run to run.
+- `iron_arsenal --bench <dir>`: frame times from three camera views (the factory, a village, the whole
+  map from far away), with the classic graphics and each realistic quality, into `bench.log`. On a PC with a
+  Ryzen 5 5500 and a Radeon RX 6600 at 1600×900:
+
+  | View | Classic | Low | Medium | High |
+  |---|---|---|---|---|
+  | factory | 66 fps | 110 fps | 110 fps | 111 fps |
+  | village | 43 fps | 70 fps | 70 fps | 70 fps |
+  | whole map | 20 fps | 33 fps | 33 fps | 33 fps |
+
+  The realistic graphics are faster than the classic ones, because the graphics card draws the shadows that
+  the classic renderer builds on the processor. Building the scene's triangles on the processor is what
+  limits both, mostly when zoomed far out.
 - `iron_arsenal --duel <dir> [su]`: 13 combat scenarios × 12 trials each, reporting win rates and how many
   hits on armour penetrated, ricocheted or failed to penetrate (combat balance; `su` plays the Soviet side).
 - `iron_arsenal --gallery <dir>`: close-up screenshots of every vehicle, gun, soldier pose, the train and the

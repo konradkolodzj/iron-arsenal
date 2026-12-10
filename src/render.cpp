@@ -2,6 +2,8 @@
 
 #include <GLFW/glfw3.h>
 
+#include "realistic.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -12,8 +14,24 @@ static uint8_t u8(float f) { return (uint8_t)std::clamp((int)(f * 255.0f + 0.5f)
 // isometric depth -> GL z. Nearer (bigger d) must give a smaller NDC z; glOrtho(..,-1,1) negates z.
 static float depthZ(float d) { return (d - 55.0f) / 125.0f; }
 
-void Batch::begin(int fbw_, int fbh_, int w_, int h_) {
+bool g_worldLit = false;
+
+void Batch::begin(int fbw_, int fbh_, int w_, int h_, const Camera* world) {
     fbw = fbw_; fbh = fbh_; w = w_; h = h_;
+    world_ = world && world->persp && g_real.on && realReady() ? world : nullptr;
+    g_worldLit = world_ != nullptr;
+    emit = 0;
+    upNormal = false;
+    vflags = 0;
+    if (world_) realBegin(*world_, fbw, fbh);
+    setup2D();
+    for (auto& v : v_) v.clear();
+    total_ = 0;
+    mode_ = DM_2D;
+    mode(DM_OPAQUE);
+}
+
+void Batch::setup2D() {
     glViewport(0, 0, fbw, fbh);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -26,13 +44,30 @@ void Batch::begin(int fbw_, int fbh_, int w_, int h_) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthFunc(GL_LEQUAL);
-    for (auto& v : v_) v.clear();
-    total_ = 0;
-    mode_ = DM_2D;
-    mode(DM_OPAQUE);
+}
+
+void Batch::finish() {
+    if (!world_) {
+        flush();
+        return;
+    }
+    realRender(); // the 3D scene, into the default framebuffer
+    setup2D();
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_STENCIL_TEST);
+    const Camera* w = world_;
+    world_ = nullptr; // the 2D overlay collected during the frame is drawn now
+    flush();
+    world_ = w;
+    g_worldLit = false;
 }
 
 void Batch::mode(DrawMode m) {
+    if (world_) { // the 3D scene is rendered at finish(); only the 2D overlay collects here, in order
+        mode_ = m;
+        return;
+    }
     flush();
     mode_ = m;
     if (m == DM_2D) {
@@ -57,7 +92,41 @@ void Batch::push(int tex, V2 p, float u, float v, Color c) {
     total_++;
 }
 
+// the realistic renderer: a lit triangle in world space (false: not a world triangle, it goes to the 2D overlay)
+bool Batch::worldTri(int tex, const V2& a, const V2& b, const V2& c, const float* uv, Color ca, Color cb, Color cc) {
+    if (mode_ == DM_SHADOW) return true; // shadow maps replace the flattened-mesh shadows
+    if (mode_ == DM_2D || !(a.flags & b.flags & c.flags & V2_WORLD)) return false;
+    P3 pa{a.px, a.py, a.pz}, pb{b.px, b.py, b.pz}, pc{c.px, c.py, c.pz};
+    P3 n = cross3(pb - pa, pc - pa);
+    float l2 = dot3(n, n);
+    if (l2 < 1e-14f) return true; // degenerate
+    n = n * (1.0f / std::sqrt(l2));
+    P3 eye{world_->ex, world_->ey, world_->ez};
+    if (dot3(n, eye - pa) < 0) n = n * -1.0f; // the side we see
+    if (upNormal) n = norm3(n * 0.25f + P3{0, 0, 1});
+    const V2* vs[3] = {&a, &b, &c};
+    Color cs[3] = {ca, cb, cc};
+    RVtx v[3];
+    for (int i = 0; i < 3; i++) {
+        const V2& p = *vs[i];
+        RVtx& o = v[i];
+        o.x = p.px; o.y = p.py; o.z = p.pz;
+        if ((p.flags & V2_NORMAL) && !upNormal) { o.nx = p.nx; o.ny = p.ny; o.nz = p.nz; }
+        else { o.nx = n.x; o.ny = n.y; o.nz = n.z; }
+        o.u = uv ? uv[i * 2] : 0.5f;
+        o.v = uv ? uv[i * 2 + 1] : 0.5f;
+        o.r = u8(cs[i].r); o.g = u8(cs[i].g); o.b = u8(cs[i].b); o.a = u8(cs[i].a);
+        o.tex = (uint8_t)tex;
+        o.emit = emit;
+        o.flags = vflags;
+        o.pad = 0;
+    }
+    realTri(v, mode_ == DM_TRANSLUCENT);
+    return true;
+}
+
 void Batch::tri(V2 a, V2 b, V2 c, Color col) {
+    if (world_ && worldTri(TX_WHITE, a, b, c, nullptr, col, col, col)) return;
     push(TX_WHITE, a, 0.5f, 0.5f, col);
     push(TX_WHITE, b, 0.5f, 0.5f, col);
     push(TX_WHITE, c, 0.5f, 0.5f, col);
@@ -70,6 +139,7 @@ void Batch::quad(V2 a, V2 b, V2 c, V2 d, Color col) {
 }
 
 void Batch::triT(int tex, V2 a, V2 b, V2 c, const float* uv, Color ca, Color cb, Color cc) {
+    if (world_ && worldTri(tex, a, b, c, uv, ca, cb, cc)) return;
     push(tex, a, uv[0], uv[1], ca);
     push(tex, b, uv[2], uv[3], cb);
     push(tex, c, uv[4], uv[5], cc);
@@ -86,6 +156,28 @@ void Batch::quadT4(int tex, V2 a, V2 b, V2 c, V2 d, const float* uv, Color ca, C
 }
 
 void Batch::line(V2 a, V2 b, float width, Color col) {
+    if (world_ && mode_ != DM_2D && (a.flags & b.flags & V2_WORLD)) {
+        if (mode_ == DM_SHADOW || a.w <= 0 || b.w <= 0) return;
+        // a ribbon in world space, turned to face the camera, as wide on screen as the 2D line
+        P3 pa{a.px, a.py, a.pz}, pb{b.px, b.py, b.pz};
+        P3 eye{world_->ex, world_->ey, world_->ez};
+        P3 side = cross3(pb - pa, (pa + pb) * 0.5f - eye);
+        float l2 = dot3(side, side);
+        if (l2 < 1e-14f) return;
+        side = side * (1.0f / std::sqrt(l2));
+        float ha = width * 0.5f * a.w / world_->focal, hb = width * 0.5f * b.w / world_->focal;
+        auto wp = [&](P3 p) {
+            V2 r;
+            r.px = p.x; r.py = p.y; r.pz = p.z;
+            r.w = 1;
+            r.flags = V2_WORLD;
+            return r;
+        };
+        V2 q0 = wp(pa + side * ha), q1 = wp(pb + side * hb), q2 = wp(pb - side * hb), q3 = wp(pa - side * ha);
+        worldTri(TX_WHITE, q0, q1, q2, nullptr, col, col, col);
+        worldTri(TX_WHITE, q0, q2, q3, nullptr, col, col, col);
+        return;
+    }
     float dx = b.x - a.x, dy = b.y - a.y;
     float l = std::sqrt(dx * dx + dy * dy);
     if (l < 1e-4f) return;
@@ -96,7 +188,7 @@ void Batch::line(V2 a, V2 b, float width, Color col) {
 void Batch::rect(float x0, float y0, float x1, float y1, Color col) { quad({x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, col); }
 
 void Batch::flush() {
-    if (total_ == 0) return;
+    if (total_ == 0 || world_) return;
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
     glEnableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -147,6 +239,7 @@ Xf Xf::world(float lx, float ly, float lz, float worldAng) const {
 
 // the sun: high, from the upper left of the screen
 float shadeFor(P3 n) {
+    if (g_worldLit) return 1.0f; // the shaders light it
     static const P3 L = norm3({0.30f, -0.42f, 1.0f});
     float d = std::max(0.0f, dot3(n, L));
     float rim = std::max(0.0f, dot3(n, P3{0.7f, 0.7f, 0}) ) * 0.06f;
@@ -232,7 +325,7 @@ void Iso::cylinderish(float cx, float cy, float r, float z0, float z1, Color c) 
 }
 
 // ------------------------------------------------------------------ shaded meshes
-void Iso::face(const P3* w, int n, Color c, int tex, const P3* local) {
+void Iso::face(const P3* w, int n, Color c, int tex, const P3* local, const P3* vn) {
     if (n < 3) return;
     P3 wt[32];
     if (turn) { // (a half turn keeps the winding: the normal comes out turned with the points)
@@ -249,6 +342,12 @@ void Iso::face(const P3* w, int n, Color c, int tex, const P3* local) {
     float uv[64];
     n = std::min(n, 32);
     for (int i = 0; i < n; i++) s[i] = cam.toScreen(w[i].x, w[i].y, w[i].z);
+    if (vn && b.world())
+        for (int i = 0; i < n; i++) {
+            P3 q = tn(vn[i]);
+            s[i].nx = q.x; s[i].ny = q.y; s[i].nz = q.z;
+            s[i].flags |= V2_NORMAL;
+        }
     if (tex != TX_WHITE && local) {
         P3 ln = cross3(local[1] - local[0], local[2] - local[0]);
         float ax = std::fabs(ln.x), ay = std::fabs(ln.y), az = std::fabs(ln.z);
@@ -275,13 +374,37 @@ void Iso::loft(const Xf& f, const P3* a, const P3* bb, int n, Color c, int tex, 
     n = std::min(n, 32);
     P3 wa[32], wb[32];
     for (int i = 0; i < n; i++) { wa[i] = f(a[i]); wb[i] = f(bb[i]); }
+    // realistic renderer: a round loft (cylinder, cone, dome) gets smooth normals; corners (a box) stay sharp
+    P3 vn[32];
+    bool smooth = false;
+    if (b.world() && n >= 5) {
+        P3 fn[32], ctr{0, 0, 0};
+        for (int i = 0; i < n; i++) ctr = ctr + wa[i] + wb[i];
+        ctr = ctr * (0.5f / n);
+        smooth = true;
+        for (int i = 0; i < n && smooth; i++) {
+            int j = (i + 1) % n;
+            P3 fa = cross3(wa[j] - wa[i], wb[i] - wa[i]), fb = cross3(wb[j] - wb[i], wb[i] - wa[j]);
+            P3 fc = dot3(fa, fa) > dot3(fb, fb) ? fa : fb;
+            if (dot3(fc, fc) < 1e-16f) { smooth = false; break; }
+            fn[i] = norm3(fc);
+            P3 mid = (wa[i] + wa[j] + wb[i] + wb[j]) * 0.25f;
+            if (dot3(fn[i], mid - ctr) < 0) fn[i] = fn[i] * -1.0f;
+        }
+        for (int i = 0; i < n && smooth; i++) {
+            int k = (i + n - 1) % n;
+            if (dot3(fn[i], fn[k]) < 0.55f) smooth = false; // a corner sharper than about 57 degrees
+            vn[i] = norm3(fn[i] + fn[k]);
+        }
+    }
     for (int i = 0; i < n; i++) {
         int j = (i + 1) % n;
         P3 w[4] = {wa[i], wa[j], wb[j], wb[i]};
         P3 l[4] = {a[i], a[j], bb[j], bb[i]};
+        P3 nq[4] = {vn[i], vn[j], vn[j], vn[i]};
         // degenerate edge (collapsed ring)? use a triangle
-        if (std::fabs(wb[i].x - wb[j].x) + std::fabs(wb[i].y - wb[j].y) + std::fabs(wb[i].z - wb[j].z) < 1e-6f) face(w, 3, c, tex, l);
-        else face(w, 4, c, tex, l);
+        if (std::fabs(wb[i].x - wb[j].x) + std::fabs(wb[i].y - wb[j].y) + std::fabs(wb[i].z - wb[j].z) < 1e-6f) face(w, 3, c, tex, l, smooth ? nq : nullptr);
+        else face(w, 4, c, tex, l, smooth ? nq : nullptr);
     }
     if (capA) face(wa, n, c, tex, a);
     if (capB) face(wb, n, c, tex, bb);
@@ -350,6 +473,22 @@ void Iso::dome(const Xf& f, float cx, float cy, float z0, float rx, float ry, fl
 void Iso::sprite(int tex, float x, float y, float z, float size, Color c, float rot) {
     V2 p = S(x, y, z);
     if (p.w <= 0) return;
+    if (b.world()) { // a billboard in world space facing the camera
+        P3 ctr{p.px, p.py, p.pz};
+        float r = size * TILE_HW / PX_PER_TILE;
+        float cr = std::cos(rot) * r, sr = std::sin(rot) * r;
+        P3 R{cam.rx, cam.ry, 0}, U{cam.ux, cam.uy, cam.uz};
+        auto at = [&](float dx, float dy) { // screen offsets (y down)
+            P3 q = ctr + R * dx - U * dy;
+            V2 v;
+            v.px = q.x; v.py = q.y; v.pz = q.z;
+            v.flags = V2_WORLD;
+            return v;
+        };
+        float uv[8] = {0, 0, 1, 0, 1, 1, 0, 1};
+        b.quadT(tex, at(-cr + sr, -sr - cr), at(cr + sr, sr - cr), at(cr - sr, sr + cr), at(-cr - sr, -sr + cr), uv, c);
+        return;
+    }
     float r = size * TILE_HW * cam.zoomAt(p);
     float cr = std::cos(rot) * r, sr = std::sin(rot) * r;
     V2 a{p.x - cr + sr, p.y - sr - cr, p.d, p.w}, bq{p.x + cr + sr, p.y + sr - cr, p.d, p.w};

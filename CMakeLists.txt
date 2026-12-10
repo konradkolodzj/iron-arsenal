@@ -80,12 +80,22 @@ FetchContent_Declare(libjuice
 FetchContent_MakeAvailable(libjuice) # target "juice", static here; links ws2_32 + bcrypt on Windows itself
 unset(BUILD_SHARED_LIBS)
 
+# ---- stb_image (public domain): the photo textures and the HDR sky of the realistic renderer ----
+FetchContent_Declare(stb
+  GIT_REPOSITORY https://github.com/nothings/stb.git
+  GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799)
+FetchContent_MakeAvailable(stb)  # header only: this just downloads it
+
 # ---- Game ----
 file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 add_executable(iron_arsenal ${GAME_SOURCES})
 find_package(Threads REQUIRED) # textures are generated on all cores at start-up
 target_link_libraries(iron_arsenal PRIVATE imgui glfw OpenGL::GL Threads::Threads LibJuice::LibJuice)
-target_include_directories(iron_arsenal PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen)
+target_include_directories(iron_arsenal PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen ${stb_SOURCE_DIR})
+# the photo textures and the sky: assets/ next to the exe, else the source tree's (a build run from its folder)
+target_compile_definitions(iron_arsenal PRIVATE IA_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+add_custom_command(TARGET iron_arsenal POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:iron_arsenal>/assets)
 
 if(MSVC)
   target_compile_options(iron_arsenal PRIVATE /utf-8 /W3 /permissive-)

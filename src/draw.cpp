@@ -272,6 +272,7 @@ static void drawGrassBlades(App& a, Iso& iso) {
     auto tri = [&](P3 p0, P3 p1, P3 p2, Color c0, Color c1, Color c2) {
         iso.b.triT(TX_WHITE, a.cam.toScreen(p0.x, p0.y, p0.z), a.cam.toScreen(p1.x, p1.y, p1.z), a.cam.toScreen(p2.x, p2.y, p2.z), uv, c0, c1, c2);
     };
+    struct Up { Batch& b; Up(Batch& b_) : b(b_) { b.upNormal = true; } ~Up() { b.upNormal = false; } } up(iso.b); // lit like the turf
     for (int y = 0; y < MAP_H; y++)
         for (int x = 2; x < MAP_W; x++) {
             V2 c = a.cam.toScreen(x + 0.5f, y + 0.5f);
@@ -496,7 +497,7 @@ static void drawLanes(App& a, Iso& iso) {
 
 // translucent haze that fades the countryside into the horizon
 static void drawHaze(App& a, Iso& iso) {
-    if (!a.cam.persp) return;
+    if (!a.cam.persp || iso.b.world()) return; // the realistic renderer has real aerial haze
     float m = 140 * a.cam.zoom + 60;
     auto alpha = [](float x, float y) {
         float o = outsideMap(x, y);
@@ -887,7 +888,9 @@ static void statusLight(Iso& iso, float x, float y, float z, const Building& b) 
                             : Color(0.95f, 0.8f, 0.2f);
     Xf w0(0, 0, 0, 0);
     iso.cyl(w0, {x, y, z}, {x, y, z + 0.18f}, 0.015f, 0.015f, 4, Color(0.2f, 0.2f, 0.2f));
+    iso.b.emit = 110; // the lamp glows
     iso.dome(w0, x, y, z + 0.18f, 0.06f, 0.06f, 0.07f, 8, c);
+    iso.b.emit = 0;
 }
 
 struct Glow { float x, y, z, size; Color c; };
@@ -1406,11 +1409,12 @@ void drawWorld(App& a, Batch& b) {
     s_fieldSeed = (int)(g.mapSeed % 9973u);
     g_glows.clear();
     // ---- opaque pass (any order; the depth buffer sorts it out)
-    if (a.cam.persp) {
+    if (a.cam.persp && !b.world()) {
         b.mode(DM_2D);
         drawSky(a, b);
     }
     b.mode(DM_OPAQUE);
+    b.vflags = 1; // the land and the buildings stand still
     drawGround(a, iso);
     drawCountryside(a, iso);
     drawCountryTrees(a, iso);
@@ -1430,6 +1434,7 @@ void drawWorld(App& a, Batch& b) {
     drawGrassBlades(a, iso);
     drawBattlefield(a, iso);
     drawFarms(a, iso);
+    b.vflags = 0; // things that move: textures go with them
     drawTrains(g, iso);
     for (auto& w : g.wrecks) {
         if (!onScreen(a.cam, a.cam.toScreen(w.x, w.y), 160 * a.cam.zoom)) continue;
@@ -1456,6 +1461,7 @@ void drawWorld(App& a, Batch& b) {
         iso.face(fl, 3, Color(0.3f, 0.6f, 1.0f));
     }
     // selection rings
+    b.emit = 40; // markers: their own light
     for (auto& u : g.units) {
         if (!u.selected) continue;
         if (u.kind == UK_INF && !u.troops.empty()) {
@@ -1479,9 +1485,11 @@ void drawWorld(App& a, Batch& b) {
         }
         for (int i = 0; i < 20; i++) b.line(p[i], p[(i + 1) % 20], 2, Color(1, 0.9f, 0.2f, 1));
     }
+    b.emit = 0;
 
     // ---- translucent pass: decals, shadows, smoke, flashes, tracers, ghosts
     b.mode(DM_TRANSLUCENT);
+    b.vflags = 1;
     drawRoad(a, iso);
     drawLanes(a, iso);
     drawHaze(a, iso);
@@ -1493,7 +1501,7 @@ void drawWorld(App& a, Batch& b) {
     }
     // soft contact shadows (sun from the upper left: shadows fall right and down the screen)
     for (auto& u : g.units) {
-        if (a.shadows != 1) break;
+        if (a.shadows != 1 || b.world()) break;
         if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 120 * a.cam.zoom)) continue;
         if (u.kind == UK_INF) {
             for (auto& m : u.troops) groundDecal(iso, TX_PUFF, m.x - 0.05f, m.y + 0.06f, 0.3f, 0.3f, 0, 0.004f, Color(0, 0, 0, 0.3f));
@@ -1506,7 +1514,7 @@ void drawWorld(App& a, Batch& b) {
         groundDecal(iso, TX_PUFF, w.x, w.y, 1.0f, 0.8f, w.facing, 0.0035f, Color(0.02f, 0.02f, 0.02f, 0.55f)); // scorched earth
     // building shadows: the footprint swept along the sun direction
     for (auto& bd : g.buildings) {
-        if (a.shadows != 1) break;
+        if (a.shadows != 1 || b.world()) break;
         if (!bd.alive || bd.type == B_BELT || bd.type == B_TRENCH || bd.type == B_INSERTER) continue;
         float h = BDEFS[bd.type].height;
         if (bd.type == B_PLATFORM) h = 1.2f;
@@ -1517,11 +1525,13 @@ void drawWorld(App& a, Batch& b) {
         for (int i = 0; i < 6; i++) s[i] = a.cam.toScreen(hex[i].x, hex[i].y, hex[i].z);
         for (int i = 1; i < 5; i++) b.tri(s[0], s[i], s[i + 1], Color(0, 0, 0, 0.3f));
     }
-    if (a.shadows == 2) drawShadowPass(a, iso, b);
+    if (a.shadows == 2 && !b.world()) drawShadowPass(a, iso, b);
+    b.emit = 40;
     drawOrders(a, iso);
     // front line marker (versus: the player's own)
     float flx = g.sideX(g.me, (float)FRONT_X);
     iso.line3(flx, 0, 0.01f, flx, MAP_H, 0.01f, 2.5f, Color(0.8f, 0.2f, 0.15f, 0.5f));
+    b.emit = 0;
     // smoke, dust and steam, far to near
     {
         std::vector<int> order(g.puffs.size());
@@ -1539,7 +1549,9 @@ void drawWorld(App& a, Batch& b) {
             iso.sprite(TX_PUFF, p.x, p.y, p.z, p.size, p.col.withA(al), (i % 7) * 0.9f + p.t * 0.3f);
         }
     }
+    b.emit = 160; // fire glows
     for (auto& gl : g_glows) iso.sprite(TX_PUFF, gl.x, gl.y, gl.z, gl.size, gl.c);
+    b.emit = 192;
     // explosions: a bright flash and a fireball
     for (auto& bmb : g.booms) {
         float k = std::clamp(bmb.t / 0.9f, 0.0f, 1.0f); // 1 at the start
@@ -1560,6 +1572,7 @@ void drawWorld(App& a, Batch& b) {
         Color c = t.big > 0.9f ? Color(1, 0.85f, 0.4f, al) : Color(1, 0.95f, 0.6f, 0.7f * al);
         iso.line3(t.x0, t.y0, t.z0, t.x1, t.y1, t.z1, t.big > 0.9f ? 3.0f : (t.big > 0.4f ? 2.0f : 1.2f), c);
     }
+    b.emit = 40; // build ghosts and markers
     // placement ghost
     if (a.screen == SCR_GAME && a.tool != B_NONE && a.hx >= 0) {
         const BuildingDef& d = BDEFS[a.tool];
@@ -1588,6 +1601,7 @@ void drawWorld(App& a, Batch& b) {
     }
 
     // ---- 2D overlay pass
+    b.emit = 0;
     b.mode(DM_2D);
     if (a.selB >= 0 && a.selB < (int)g.buildings.size() && g.buildings[a.selB].alive) {
         const Building& bd = g.buildings[a.selB];
