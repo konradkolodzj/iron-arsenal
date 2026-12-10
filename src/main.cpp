@@ -59,6 +59,7 @@ void runDuel(App& a, const char* dir, Faction pf);
 void runMpTest(App& a, GLFWwindow* win, Batch& batch, const char* dir);
 void runMpNet(App& a, GLFWwindow* win, Batch& batch, const char* role, const char* dir);
 void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dir);
+void runHeTest(App& a, GLFWwindow* win, Batch& batch, const char* dir);
 void runUiTour(App& a, GLFWwindow* win, Batch& batch, const char* dir);
 void writePNG(const char* path, int w, int h, const std::vector<uint8_t>& rgbBottomUp);
 std::string g_capturePath; // set by the autotest to grab the next frame
@@ -155,11 +156,11 @@ static std::vector<int> selectedOwn(const Game& g, bool infantryOnly) {
     return v;
 }
 
-void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain) {
+void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain, bool run) {
     Game& g = a.g;
     px = std::clamp(px, 0.5f, MAP_W - 0.5f);
     py = std::clamp(py, 0.5f, MAP_H - 0.5f);
-    Cmd c = makeCmd(CMD_MOVE, (faced ? 1 : 0) | (plain ? 2 : 0));
+    Cmd c = makeCmd(CMD_MOVE, (faced ? 1 : 0) | (plain ? 2 : 0) | (run ? 4 : 0));
     c.fx = px; c.fy = py; c.fz = ang;
     std::vector<int> inf, sel;
     for (int i : selectedOwn(g, false)) {
@@ -206,6 +207,112 @@ void orderCoverSelected(App& a) {
     if (!c.ids.empty()) a.cmd(c);
 }
 
+void orderSelected(App& a, int cmdType, int value) {
+    Cmd c = makeCmd(cmdType, value);
+    for (int i : selectedOwn(a.g, false)) c.ids.push_back(a.g.units[i].id);
+    if (a.dcUnit >= 0 && std::find(c.ids.begin(), c.ids.end(), a.dcUnit) == c.ids.end()) c.ids.push_back(a.dcUnit);
+    if (!c.ids.empty()) a.cmd(c);
+}
+
+void toggleDirect(App& a) {
+    Game& g = a.g;
+    if (a.dcUnit >= 0) {
+        Cmd c = makeCmd(CMD_DIRECT, 0);
+        c.ids.push_back(a.dcUnit);
+        a.cmd(c);
+        a.dcUnit = -1;
+        a.dcPending = false;
+        return;
+    }
+    auto sel = selectedOwn(g, false);
+    if (sel.empty()) return;
+    const Unit& u = g.units[sel[0]];
+    if (u.towed && u.moving) return;
+    Cmd c = makeCmd(CMD_DIRECT, 1);
+    c.ids.push_back(u.id);
+    a.cmd(c);
+    a.dcUnit = u.id;
+    a.dcPending = true;
+    a.dcSent = Cmd();
+    for (auto& o : g.units) o.selected = o.id == u.id;
+    a.cam.zoom = std::max(a.cam.zoom, u.kind == UK_INF ? 2.6f : 2.0f);
+}
+
+// Direct control, as in Call to Arms - Gates of Hell: WASD moves (infantry: as seen on screen; vehicles: W/S
+// throttle, A/D steer), the mouse aims, left button fires the main weapon, right button the machine gun,
+// Shift sprints, Ctrl / Alt drop to prone / crouch, B changes the shell, E or Esc lets go. The camera follows.
+// The controls go out as orders (CMD_DRIVE) like everything else, so a versus game stays in step.
+static void directInput(App& a, float dt, bool kb, bool ms) {
+    Game& g = a.g;
+    Camera& cam = a.cam;
+    ImGuiIO& io = ImGui::GetIO();
+    Unit* u = g.unitById(a.dcUnit);
+    if (!u || !u->alive || u->team != g.me || (!u->dc && !a.dcPending)) { a.dcUnit = -1; a.dcPending = false; return; }
+    if (u->dc) a.dcPending = false;
+    // the camera rides along
+    cam.tx += (u->x - cam.tx) * std::min(1.0f, dt * 6);
+    cam.ty += (u->y - cam.ty) * std::min(1.0f, dt * 6);
+    cam.update();
+    if (kb) {
+        if (ImGui::IsKeyPressed(ImGuiKey_E, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { toggleDirect(a); return; }
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftCtrl, false) || ImGui::IsKeyPressed(ImGuiKey_Z, false))
+            orderSelected(a, CMD_STANCE, u->stance == ST_PRONE ? ST_AUTO : ST_PRONE);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftAlt, false)) orderSelected(a, CMD_STANCE, u->stance == ST_CROUCH ? ST_AUTO : ST_CROUCH);
+        if (ImGui::IsKeyPressed(ImGuiKey_B, false) && u->w1 >= W_GUN1)
+            orderSelected(a, CMD_AMMO, u->ammo == AM_HE ? AM_AP : AM_HE);
+        if (ImGui::IsKeyDown(ImGuiKey_Q)) cam.yaw += 1.6f * dt;
+        if (ImGui::IsKeyDown(ImGuiKey_PageUp)) cam.pitch += 0.9f * dt;
+        if (ImGui::IsKeyDown(ImGuiKey_PageDown)) cam.pitch -= 0.9f * dt;
+    }
+    float mvx = 0, mvy = 0;
+    bool sprint = false;
+    int fire = 0;
+    if (kb) {
+        float fwd = (ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_UpArrow) ? 1.0f : 0.0f) -
+                    (ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_DownArrow) ? 1.0f : 0.0f);
+        float rgt = (ImGui::IsKeyDown(ImGuiKey_D) || ImGui::IsKeyDown(ImGuiKey_RightArrow) ? 1.0f : 0.0f) -
+                    (ImGui::IsKeyDown(ImGuiKey_A) || ImGui::IsKeyDown(ImGuiKey_LeftArrow) ? 1.0f : 0.0f);
+        if (u->kind == UK_INF) { // up the screen is away from the camera
+            float fwdX = -std::cos(cam.yaw), fwdY = -std::sin(cam.yaw);
+            float rgtX = std::sin(cam.yaw), rgtY = -std::cos(cam.yaw);
+            mvx = fwdX * fwd + rgtX * rgt;
+            mvy = fwdY * fwd + rgtY * rgt;
+            float l = std::hypot(mvx, mvy);
+            if (l > 1) { mvx /= l; mvy /= l; }
+        } else if (u->kind == UK_VEHICLE) {
+            mvx = fwd;
+            mvy = -rgt; // A turns left (the facing angle grows)
+        }
+        sprint = io.KeyShift;
+    }
+    if (ms) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) fire |= 1;
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) fire |= 2;
+        if (io.MouseWheel != 0) cam.zoom = std::clamp(cam.zoom * std::pow(1.15f, io.MouseWheel), 0.6f, 4.5f);
+    }
+    if (a.panning && !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) a.panning = false;
+    if (ms && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) { a.panning = true; a.panX = a.mx; }
+    if (a.panning) { cam.yaw -= (a.mx - a.panX) * 0.006f; a.panX = a.mx; } // middle-drag turns the view round the unit
+    cam.pitch = std::clamp(cam.pitch, 0.38f, 1.45f);
+    cam.update();
+    a.hover = cam.toGrid(a.mx, a.my);
+    a.hx = a.hy = -1;
+    Cmd c = makeCmd(CMD_DRIVE, fire, sprint ? 1 : 0);
+    c.ids.push_back(u->id);
+    c.fx = std::round(mvx * 100) / 100;
+    c.fy = std::round(mvy * 100) / 100;
+    c.x = (int)std::lround(std::clamp(a.hover.x, 0.0f, (float)MAP_W) * 100);
+    c.y = (int)std::lround(std::clamp(a.hover.y, 0.0f, (float)MAP_H) * 100);
+    a.dcSendT -= dt;
+    bool keysChanged = c.a != a.dcSent.a || c.b != a.dcSent.b || c.fx != a.dcSent.fx || c.fy != a.dcSent.fy || a.dcSent.type != CMD_DRIVE;
+    bool aimMoved = std::abs(c.x - a.dcSent.x) + std::abs(c.y - a.dcSent.y) > 5;
+    if (keysChanged || ((aimMoved || a.dcPending || a.dcSendT < -0.5f) && a.dcSendT <= 0)) { // the aim at most 12 times a second
+        a.cmd(c);
+        a.dcSent = c;
+        a.dcSendT = 1.0f / 12;
+    }
+}
+
 static void handleInput(App& a, float dt) {
     Game& g = a.g;
     ImGuiIO& io = ImGui::GetIO();
@@ -214,6 +321,17 @@ static void handleInput(App& a, float dt) {
     a.my = io.MousePos.y;
     bool kb = !io.WantCaptureKeyboard;
     bool ms = !io.WantCaptureMouse;
+    if (a.dcUnit >= 0) {
+        directInput(a, dt, kb, ms);
+        if (a.dcUnit >= 0) {
+            if (kb && ImGui::IsKeyPressed(ImGuiKey_F1, false)) a.showHelp = !a.showHelp;
+            if (kb && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+                if (g.versus) a.cmd(makeCmd(CMD_PAUSE, g.paused ? 0 : 1));
+                else { static int lastDc = 1; if (a.speed == 0) a.speed = lastDc; else { lastDc = a.speed; a.speed = 0; } }
+            }
+            return;
+        }
+    }
 
     // camera (3D): WASD / arrows pan, wheel zooms toward the cursor, middle-drag pans,
     // Q/E or Shift+middle-drag orbit, PageUp/PageDown or Shift+middle-drag tilt, Home resets the view
@@ -227,7 +345,7 @@ static void handleInput(App& a, float dt) {
         if (ImGui::IsKeyDown(ImGuiKey_A) || ImGui::IsKeyDown(ImGuiKey_LeftArrow)) { cam.tx -= rgtX * sp; cam.ty -= rgtY * sp; }
         if (ImGui::IsKeyDown(ImGuiKey_D) || ImGui::IsKeyDown(ImGuiKey_RightArrow)) { cam.tx += rgtX * sp; cam.ty += rgtY * sp; }
         if (ImGui::IsKeyDown(ImGuiKey_Q)) cam.yaw += 1.6f * dt;
-        if (ImGui::IsKeyDown(ImGuiKey_E)) cam.yaw -= 1.6f * dt;
+        if (ImGui::IsKeyDown(ImGuiKey_E) && selectedOwn(g, false).empty()) cam.yaw -= 1.6f * dt;
         if (ImGui::IsKeyDown(ImGuiKey_PageUp)) cam.pitch += 0.9f * dt;
         if (ImGui::IsKeyDown(ImGuiKey_PageDown)) cam.pitch -= 0.9f * dt;
         if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) { cam.yaw = 0.7853982f + (g.me == 1 ? PI_F : 0.0f); cam.pitch = 0.72f; }
@@ -300,6 +418,17 @@ static void handleInput(App& a, float dt) {
         if (ImGui::IsKeyPressed(ImGuiKey_C, false)) { a.clearMode = !a.clearMode; a.tool = B_NONE; a.rallyMode = false; a.bulldoze = false; }
         if (ImGui::IsKeyPressed(ImGuiKey_G, false)) orderDigSelected(a);
         if (ImGui::IsKeyPressed(ImGuiKey_V, false)) orderCoverSelected(a);
+        // Gates of Hell style: E direct control, Z prone, Left Alt crouch, H fire mode, B shells, F stop
+        auto sel = selectedOwn(g, false);
+        if (!sel.empty()) {
+            const Unit& s0 = g.units[sel[0]];
+            if (ImGui::IsKeyPressed(ImGuiKey_E, false)) toggleDirect(a);
+            if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) orderSelected(a, CMD_STANCE, s0.stance == ST_PRONE ? ST_AUTO : ST_PRONE);
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftAlt, false)) orderSelected(a, CMD_STANCE, s0.stance == ST_CROUCH ? ST_AUTO : ST_CROUCH);
+            if (ImGui::IsKeyPressed(ImGuiKey_H, false)) orderSelected(a, CMD_FIREMODE, (s0.fireMode + 1) % 3);
+            if (ImGui::IsKeyPressed(ImGuiKey_B, false)) orderSelected(a, CMD_AMMO, (s0.ammo + 1) % 3);
+            if (ImGui::IsKeyPressed(ImGuiKey_F, false)) orderSelected(a, CMD_STOP, 0);
+        }
         if (ImGui::IsKeyPressed(ImGuiKey_T, false)) { a.rallyMode = !a.rallyMode; a.tool = B_NONE; a.bulldoze = false; a.clearMode = false; }
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             a.tool = B_NONE; a.bulldoze = false; a.rallyMode = false; a.clearMode = false; a.selB = -1;
@@ -423,7 +552,10 @@ static void handleInput(App& a, float dt) {
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
             a.rmbDown = false;
             float ang = std::atan2(a.hover.y - a.rStartY, a.hover.x - a.rStartX);
-            issueOrder(a, a.rStartX, a.rStartY, a.rDrag, ang, io.KeyCtrl);
+            bool dbl = !a.rDrag && a.realTime - a.lastRClickT < 0.4f && std::hypot(a.rStartX - a.lastRClickX, a.rStartY - a.lastRClickY) < 1.0f;
+            issueOrder(a, a.rStartX, a.rStartY, a.rDrag, ang, io.KeyCtrl || dbl, dbl);
+            a.lastRClickT = dbl ? -10 : a.realTime;
+            a.lastRClickX = a.rStartX; a.lastRClickY = a.rStartY;
         }
     }
 }
@@ -578,6 +710,8 @@ int main(int argc, char** argv) {
         runUiTour(a, win, batch, argv[2]);
     } else if (argc >= 3 && std::strcmp(argv[1], "--gallery") == 0) {
         runGallery(a, win, batch, argv[2]);
+    } else if (argc >= 3 && std::strcmp(argv[1], "--hetest") == 0) {
+        runHeTest(a, win, batch, argv[2]);
     } else if (argc >= 3 && std::strcmp(argv[1], "--duel") == 0) {
         runDuel(a, argv[2], (argc >= 4 && std::strcmp(argv[3], "su") == 0) ? F_USSR : F_GERMANY);
     } else if (argc >= 3 && std::strcmp(argv[1], "--mptest") == 0) {

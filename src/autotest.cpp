@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "app.h"
+#include "models.h"
 
 bool frame(App& a, GLFWwindow* win, Batch& batch, float dt, bool input);
 extern std::string g_capturePath;
@@ -1263,6 +1264,28 @@ void runGallery(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
         a.cam.centerOn(v.x, v.y);
         shot(a, win, batch, dir, v.name);
     }
+    // every soldier pose, both armies, close up (rows: German rifle, Soviet rifle, MG / AT rifle)
+    {
+        const int poses[] = {SP_STAND, SP_WALK, SP_RUN, SP_CROUCH, SP_CROUCHWALK, SP_AIM, SP_KNEEL, SP_PRONE, SP_CRAWL, SP_DIG, SP_DEAD, SP_DEAD, SP_DEAD};
+        const float phases[] = {0, 0.9f, 2.2f, 0, 1.2f, 0, 0, 0, 1.0f, 1.2f, 0, 1, 2};
+        int n = (int)(sizeof(poses) / sizeof(poses[0]));
+        for (int r = 0; r < 4; r++)
+            for (int i = 0; i < n; i++) {
+                int fac = r == 1 || r == 3 ? F_USSR : F_GERMANY;
+                int w = r < 2 ? W_RIFLE : (i % 2 ? W_ATRIFLE : W_MG);
+                g_poseDemo.push_back({76.0f + i * 0.75f, 12.0f + r * 1.1f, 0.35f, fac, poses[i], w, phases[i]});
+            }
+        struct V2s { const char* name; float x, y, zoom; };
+        V2s pv[] = {{"g11_poses.png", 80.5f, 13.6f, 2.6f}, {"g12_soldiers_close.png", 77.6f, 12.4f, 4.5f}, {"g13_soldiers_far.png", 80.5f, 13.6f, 1.0f},
+                    {"g14_zoom_a.png", 77.2f, 12.6f, 11}, {"g15_zoom_b.png", 80.2f, 12.6f, 11}, {"g16_zoom_c.png", 83.2f, 12.6f, 11},
+                    {"g17_zoom_d.png", 77.2f, 14.8f, 11}, {"g18_zoom_e.png", 81.2f, 14.8f, 11}, {"g19_zoom_f.png", 84.2f, 14.8f, 11}};
+        for (auto& v : pv) {
+            a.cam.zoom = v.zoom;
+            a.cam.centerOn(v.x, v.y);
+            shot(a, win, batch, dir, v.name);
+        }
+        g_poseDemo.clear();
+    }
     // the train, unloading at the platforms, then leaving
     g.my().train.state = 3;
     g.my().train.y = 30;
@@ -1952,4 +1975,278 @@ void runMpNet(App& a, GLFWwindow* win, Batch& batch, const char* role, const cha
     fclose(LOG);
     LOG = nullptr;
     (void)win; (void)batch;
+}
+
+// ------------------------------------------------------------------ HE shells and direct control (--hetest dir)
+// 1. how many men one HE shell kills, by distance and by how they lie (statistics over many bursts)
+// 2. a tank fires at a squad in the open on its own; 3. a player drives a tank and an infantry squad by hand
+// (direct control orders), shoots at a point; screenshots of a burst frame by frame and of the direct-control view
+void runHeTest(App& a, GLFWwindow* win, Batch& batch, const char* dirC) {
+    std::string dir = dirC;
+    LOG = fopen((dir + "/hetest.log").c_str(), "w");
+    if (!LOG) return;
+    int fails = 0;
+    auto check = [&](bool ok, const char* what) {
+        LOGF("  %s %s\n", ok ? "ok  " : "FAIL", what);
+        if (!ok) fails++;
+    };
+    a.startGame(F_GERMANY, TEST_SEED);
+    a.showHelp = false;
+    a.showIntel = false;
+    Game& g = a.g;
+    g.wave.timer = 1e9f;
+    g.units.clear();
+    g.fallen.clear();
+    // a shooter far away (only its weapon matters for heBlast)
+    Design td = presetDesign(3, F_GERMANY);
+    td.gun = 4;
+    g.spawnVehicle(td, 52, 10);
+    int tankId = g.units.back().id;
+    auto squadAt = [&](float x, float y, int stance, bool trench) {
+        g.my().faction = F_USSR;
+        Unit& u = g.spawnPlayerInfantry(0, 1);
+        g.my().faction = F_GERMANY;
+        u.x = x; u.y = y; u.facing = u.turret = PI_F; u.hasMove = false;
+        u.stance = stance;
+        (void)trench;
+        return u.id;
+    };
+    // 1. statistics
+    LOGF("== one 75 mm HE shell (Gun IV), 5-man squad, 300 bursts each: average killed\n");
+    struct Case { const char* name; int stance; bool trench; float off; };
+    Case cases[] = {{"standing, burst in the middle", ST_STAND, false, 0}, {"standing, 1 tile (4.5 m) off", ST_STAND, false, 1},
+                    {"standing, 2 tiles off", ST_STAND, false, 2}, {"standing, 3 tiles off", ST_STAND, false, 3},
+                    {"prone, in the middle", ST_PRONE, false, 0}, {"prone, 1 tile off", ST_PRONE, false, 1},
+                    {"in a trench, in the middle", ST_AUTO, true, 0}, {"in a trench, 1 tile off", ST_AUTO, true, 1}};
+    float avg[8];
+    g.place(B_TRENCH, 66, 40, 0, true); g.place(B_TRENCH, 67, 40, 0, true); g.place(B_TRENCH, 65, 40, 0, true);
+    for (int ci = 0; ci < 8; ci++) {
+        const Case& C = cases[ci];
+        int killed = 0, n = 300;
+        for (int k = 0; k < n; k++) {
+            float sx = C.trench ? 66.5f : 70.0f, sy = C.trench ? 40.5f : 30.0f;
+            int id = squadAt(sx, sy, C.stance, C.trench);
+            Unit* u = g.unitById(id);
+            g.updateTroops(0);
+            for (auto& m : u->troops) { m.x = sx + (m.x - sx) * 0.5f; m.y = sy + (m.y - sy) * 0.5f; m.moving = false; } // a tight group (about 2 m apart)
+            if (C.trench) for (auto& m : u->troops) { m.x = std::clamp(m.x, 65.1f, 67.9f); m.y = 40.5f; }
+            int before = u->men;
+            Unit* shooter = g.unitById(tankId);
+            g.heBlast(sx + C.off, sy, W_GUN4, *shooter);
+            u = g.unitById(id);
+            killed += before - (u && u->alive ? u->men : 0);
+            g.units.erase(std::remove_if(g.units.begin(), g.units.end(), [&](const Unit& q) { return q.id == id; }), g.units.end());
+        }
+        avg[ci] = killed / (float)n;
+        LOGF("  %-32s %.2f of 5\n", C.name, avg[ci]);
+    }
+    check(avg[0] > 4.0f, "a burst in the middle of a standing group kills nearly everyone");
+    check(avg[1] > 2.0f, "4.5 m off still kills most of them");
+    check(avg[3] < avg[2] && avg[2] < avg[1], "fewer die the farther off it bursts");
+    check(avg[5] < avg[1] * 0.6f, "lying down saves many");
+    check(avg[7] < avg[1] * 0.25f, "a trench saves most");
+    g.fallen.clear();
+    g.blasts.clear(); g.debris.clear(); g.craters.clear(); g.puffs.clear();
+
+    // 2. a tank against a squad in the open, by itself
+    LOGF("== a tank (75 mm) against a rifle squad standing in the open, 40 s\n");
+    {
+        Unit* t = g.unitById(tankId);
+        t->x = 60; t->y = 24; t->facing = t->turret = 0; t->hasMove = false;
+        int id = squadAt(68.5f, 24, ST_STAND, false);
+        Unit* s = g.unitById(id);
+        s->fireMode = FM_HOLD; // they just stand there
+        g.updateTroops(0);
+        int shots = 0;
+        float lastF = -100;
+        for (int i = 0; i < 40 * 30; i++) {
+            g.update(1.0f / 30);
+            Unit* tt = g.unitById(tankId);
+            if (tt && tt->lastFired != lastF) { lastF = tt->lastFired; shots++; }
+            s = g.unitById(id);
+            if (!s) break;
+        }
+        s = g.unitById(id);
+        LOGF("  after %d shots: squad %s (%d men left), %d dead on the field, %d craters\n", shots, s ? "alive" : "wiped out",
+             s ? s->men : 0, (int)g.fallen.size(), (int)g.craters.size());
+        check(!s || s->men <= 2, "HE fire wrecks a squad standing in the open");
+        int thrown = 0;
+        for (auto& f : g.fallen) thrown += f.x != 0 && f.lie >= 0 ? 1 : 0;
+        check(!g.fallen.empty(), "the dead lie on the field");
+    }
+    // 3. direct control: a tank
+    LOGF("== direct control: tank\n");
+    {
+        Unit* t = g.unitById(tankId);
+        t->x = 60; t->y = 30; t->facing = 0; t->turret = 0; t->hasMove = false;
+        int id = squadAt(67.5f, 34, ST_STAND, false);
+        Unit* s = g.unitById(id);
+        s->fireMode = FM_HOLD;
+        g.updateTroops(0);
+        for (auto& u : g.units) u.selected = u.id == tankId;
+        toggleDirect(a);
+        t = g.unitById(tankId);
+        check(t && t->dc && a.dcUnit == tankId, "E takes control of the selected tank");
+        float x0 = t->x;
+        Cmd c = makeCmd(CMD_DRIVE, 0, 0);
+        c.ids.push_back(tankId);
+        c.fx = 1; c.fy = 0; c.x = 6800; c.y = 3400;
+        a.cmd(c);
+        for (int i = 0; i < 60; i++) g.update(1.0f / 30);
+        t = g.unitById(tankId);
+        LOGF("  W held 2 s: moved %.2f tiles (speed %.2f), turret %.2f rad toward aim %.2f\n", t->x - x0, t->speed, t->turret,
+             std::atan2(34 - t->y, 67.5f - t->x));
+        check(t->x - x0 > t->speed * 1.5f, "W drives forward");
+        float f0 = t->facing;
+        c.fx = 0; c.fy = 1; a.cmd(c);
+        for (int i = 0; i < 30; i++) g.update(1.0f / 30);
+        t = g.unitById(tankId);
+        check(t->facing > f0 + 0.3f, "A turns the hull");
+        c.fx = 0; c.fy = 0; a.cmd(c);
+        for (int i = 0; i < 60; i++) g.update(1.0f / 30);
+        t = g.unitById(tankId);
+        check(std::fabs(std::remainder(t->turret - std::atan2(34 - t->y, 67.5f - t->x), 2 * PI_F)) < 0.05f, "the turret follows the mouse");
+        // the squad has been walking on (the computer's men march on the HQ): aim where it is now
+        float ax = 67.5f, ay = 34;
+        if (Unit* sq = g.unitById(id)) {
+            sq->x = 66; sq->y = 33; sq->hasMove = false;
+            sq->stance = ST_STAND;
+            for (int k = 0; k < (int)sq->troops.size(); k++) { sq->troops[k].x = 66 + 0.5f * (k % 3); sq->troops[k].y = 33 + 0.5f * (k / 3); }
+            ax = 66.5f; ay = 33.25f;
+        }
+        c.x = (int)(ax * 100); c.y = (int)(ay * 100);
+        a.cmd(c);
+        for (int i = 0; i < 20; i++) {
+            g.update(1.0f / 30);
+            if (Unit* sq = g.unitById(id)) { // hold them there
+                sq->x = 66; sq->y = 33;
+                for (int k = 0; k < (int)sq->troops.size(); k++) { sq->troops[k].x = 66 + 0.5f * (k % 3); sq->troops[k].y = 33 + 0.5f * (k / 3); sq->troops[k].moving = false; }
+            }
+        }
+        int before = g.unitById(id) ? g.unitById(id)->men : 0;
+        size_t craters0 = g.craters.size();
+        c.a = 1; a.cmd(c); // left button: fire
+        g.update(1.0f / 30);
+        c.a = 0; a.cmd(c);
+        check(g.craters.size() == craters0 + 1, "left click fires an HE shell at the cross-hair");
+        if (g.craters.size() > craters0) {
+            const Crater& cr = g.craters.back();
+            LOGF("  shell landed %.2f tiles from the aim point\n", std::hypot(cr.x - ax, cr.y - ay));
+            check(std::hypot(cr.x - ax, cr.y - ay) < 1.5f, "it lands near the aim point");
+            Unit* sq = g.unitById(id);
+            if (sq) for (auto& m : sq->troops) LOGF("    man at %.2f tiles from the burst (posture %d)\n", std::hypot(m.x - cr.x, m.y - cr.y), g.manPosture(*sq, (int)(&m - &sq->troops[0])));
+            for (auto& f : g.fallen) LOGF("    dead at %.2f tiles\n", std::hypot(f.x - cr.x, f.y - cr.y));
+        }
+        Unit* s2 = g.unitById(id);
+        LOGF("  squad at the aim point: %d -> %d men\n", before, s2 ? s2->men : 0);
+        check(!s2 || s2->men < before, "the shell kills men where it bursts");
+        // screenshots: the burst frame by frame (a fresh one, the camera on it)
+        a.cam.zoom = 3.2f;
+        a.cam.centerOn(66.5f, 33);
+        a.speed = 0;
+        g.blasts.clear(); g.debris.clear();
+        Unit* sh = g.unitById(tankId);
+        g.heBlast(66.5f, 33.2f, W_GUN4, *sh);
+        const char* names[5] = {"h1_burst_0.03s.png", "h2_burst_0.15s.png", "h3_burst_0.4s.png", "h4_burst_1.2s.png", "h5_burst_4s.png"};
+        float at[5] = {0.03f, 0.15f, 0.4f, 1.2f, 4.0f};
+        float tt = 0;
+        for (int k = 0; k < 5; k++) {
+            while (tt < at[k]) { g.update(1.0f / 60); tt += 1.0f / 60; }
+            shot(a, win, batch, dir, names[k]);
+        }
+        // the direct-control view: cross-hair on the enemy
+        g_fakeMouse.on = true;
+        V2 p = a.cam.toScreen(67.5f, 34, 0);
+        a.cam.zoom = 2.2f;
+        for (int k = 0; k < 4; k++) frame(a, win, batch, 1.0f / 30, true);
+        p = a.cam.toScreen(66.5f, 33.5f, 0);
+        g_fakeMouse.x = p.x; g_fakeMouse.y = p.y;
+        for (int k = 0; k < 30; k++) frame(a, win, batch, 1.0f / 30, true);
+        g_capturePath = dir + "/h6_direct_tank.png";
+        frame(a, win, batch, 1.0f / 30, true);
+        g_capturePath.clear();
+        LOGF("screenshot h6_direct_tank.png\n");
+        g_fakeMouse.on = false;
+        toggleDirect(a);
+        g.update(1.0f / 30);
+        t = g.unitById(tankId);
+        check(t && !t->dc && a.dcUnit < 0, "E again lets go");
+    }
+    // 4. direct control: an infantry squad, camera-relative WASD
+    LOGF("== direct control: infantry\n");
+    {
+        Unit& me = g.spawnPlayerInfantry(0, 0);
+        me.x = 58; me.y = 40; me.hasMove = false;
+        int id = me.id;
+        g.updateTroops(0);
+        for (auto& u : g.units) u.selected = u.id == id;
+        toggleDirect(a);
+        Cmd c = makeCmd(CMD_DRIVE, 0, 0);
+        c.ids.push_back(id);
+        c.fx = 1; c.fy = 0; c.x = 6500; c.y = 4000;
+        a.cmd(c);
+        for (int i = 0; i < 60; i++) g.update(1.0f / 30);
+        Unit* u = g.unitById(id);
+        float walked = u->x - 58;
+        c.b = 1; a.cmd(c); // Shift: sprint
+        float xs = u->x;
+        for (int i = 0; i < 60; i++) g.update(1.0f / 30);
+        u = g.unitById(id);
+        float sprinted = u->x - xs;
+        LOGF("  2 s walking: %.2f tiles, 2 s sprinting: %.2f tiles\n", walked, sprinted);
+        check(walked > 0.5f && sprinted > walked * 1.4f, "the squad walks with WASD and sprints with Shift");
+        c.b = 0; a.cmd(c);
+        orderSelected(a, CMD_STANCE, ST_PRONE);
+        xs = u->x;
+        for (int i = 0; i < 60; i++) g.update(1.0f / 30);
+        u = g.unitById(id);
+        LOGF("  2 s crawling: %.2f tiles\n", u->x - xs);
+        check(u->x - xs < walked * 0.5f, "prone, they crawl");
+        int prone = 0;
+        for (int i = 0; i < (int)u->troops.size(); i++) prone += g.manPosture(*u, i) == PO_PRONE;
+        check(prone == (int)u->troops.size(), "every man is down");
+        toggleDirect(a);
+    }
+    // 5. orders: fire modes, ammunition
+    LOGF("== orders\n");
+    {
+        Unit* t = g.unitById(tankId);
+        for (auto& u : g.units) u.selected = u.id == tankId;
+        orderSelected(a, CMD_AMMO, AM_AP);
+        check(t->ammo == AM_AP && !g.fireHE(*t, nullptr, t->w1), "AP chosen: no HE even at buildings");
+        orderSelected(a, CMD_AMMO, AM_AUTO);
+        check(g.fireHE(*t, nullptr, t->w1), "by target: HE at a building");
+        orderSelected(a, CMD_FIREMODE, FM_HOLD);
+        check(t->fireMode == FM_HOLD, "hold fire set");
+        orderSelected(a, CMD_FIREMODE, FM_FREE);
+    }
+    // drawing cost of the new men: 20 squads (100 men) on screen, vsync off, average over 60 frames
+    {
+        LOGF("== drawing 100 men\n");
+        auto timeFrames = [&](const char* what) {
+            glfwSwapInterval(0);
+            float zooms[3] = {1.0f, 2.2f, 4.5f};
+            for (float z : zooms) {
+                a.cam.zoom = z;
+                a.cam.centerOn(60.4f, 21.3f);
+                for (int k = 0; k < 5; k++) frame(a, win, batch, 0, false);
+                double t0 = glfwGetTime();
+                for (int k = 0; k < 60; k++) frame(a, win, batch, 0, false);
+                LOGF("  %s, zoom %.1f: %.2f ms per frame\n", what, z, (glfwGetTime() - t0) * 1000 / 60);
+            }
+            glfwSwapInterval(1);
+        };
+        for (auto& u : g.units) u.selected = false;
+        timeFrames("no men");
+        for (int k = 0; k < 20; k++) {
+            Unit& u = g.spawnPlayerInfantry(0, 0);
+            u.x = 56 + (k % 5) * 2.2f; u.y = 18 + (k / 5) * 2.2f; u.hasMove = false;
+        }
+        g.updateTroops(0);
+        timeFrames("100 men");
+        shot(a, win, batch, dir, "h7_hundred_men.png");
+    }
+    LOGF("== HE test: %d failures\n", fails);
+    fclose(LOG);
+    LOG = nullptr;
 }

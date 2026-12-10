@@ -87,11 +87,19 @@ enum { ORD_NONE, ORD_DIG, ORD_COVER, ORD_PRONE };
 struct Foxhole { float x, y, depth; int owner; };
 // something a soldier can take cover behind (inside = he lies in it: crater, foxhole)
 struct CoverObj { float x, y, str, r; bool inside; };
-// a dead soldier left on the field (fades after a while)
+// a dead soldier left on the field (fades after a while); a shell burst throws him (z, v: in the air)
 struct Fallen {
     float x, y, facing, t;
     int faction, weapon;
+    int lie = 0; // how he lies: on his back, face down, on his side
+    float z = 0, vx = 0, vy = 0, vz = 0, spin = 0;
 };
+// Gates of Hell style unit settings (players' orders)
+enum Stance { ST_AUTO, ST_STAND, ST_CROUCH, ST_PRONE };
+enum FireMode { FM_FREE, FM_RETURN, FM_HOLD }; // fire at will, return fire, hold fire
+enum AmmoSel { AM_AUTO, AM_AP, AM_HE };        // guns: pick the shell by target, or always this one
+// how a man of a squad holds himself right now (Game::manPosture)
+enum Posture { PO_STAND, PO_CROUCH, PO_PRONE, PO_DUG };
 
 // battlefield props (visual only): ruined houses, barbed wire, anti-tank obstacles
 struct Ruin { float x, y, w, h; int seed; };
@@ -165,6 +173,17 @@ struct Unit {
     int cargo = 0;         // infantry riding inside, dismount at the rally point
     std::vector<Soldier> troops; // infantry: the men, each walking to his place in the formation
     int order = ORD_NONE;  // infantry: dig in / take cover / prone where it stands
+    int stance = ST_AUTO;  // infantry: stand / crouch / prone (auto: the men decide)
+    int fireMode = FM_FREE;
+    int ammo = AM_AUTO;    // guns: AP or HE
+    bool running = false;  // infantry sprinting to its move order: faster, but it doesn't stop to shoot
+    float shotAtT = -100;  // game time it was last shot at (return fire, the men duck)
+    // direct control (a player steers it: WASD, aims and fires with the mouse)
+    bool dc = false;
+    float dcMx = 0, dcMy = 0;  // infantry: the way to walk (map, length 0..1); vehicles: x throttle -1..1, y steer -1..1
+    float dcAx = 0, dcAy = 0;  // the aim point on the map
+    int dcFire = 0;            // bit 1: main weapon trigger held, bit 2: machine gun trigger held
+    bool dcSprint = false;
     float dig = 0;         // foxholes dug, 0..1
     bool hasFace = false;  // turn to faceAng on arrival (right-drag)
     float faceAng = 0;
@@ -184,6 +203,12 @@ struct Wreck {
     float t = 0;
 };
 struct Boom { float x, y, t, size; };
+// an HE shell burst (visual): flash, fireball, the blast ring on the ground
+struct Blast { float x, y, t, cal; };
+// earth and stones thrown up by a burst (visual)
+struct Debris { float x, y, z, vx, vy, vz, t, life, size; Color col; };
+// a fresh shell hole (visual)
+struct Crater { float x, y, r, t; };
 struct FloatText { float x, y, t; std::string text; Color col; };
 struct Message { std::string text; float t; Color col; };
 
@@ -287,6 +312,9 @@ struct Game {
 
     std::vector<Tracer> tracers;
     std::vector<Boom> booms;
+    std::vector<Blast> blasts;
+    std::vector<Debris> debris;
+    std::vector<Crater> craters;
     std::vector<FloatText> ftexts;
     std::vector<uint8_t> decor; // per-tile ground decoration
     std::vector<Puff> puffs;
@@ -377,8 +405,18 @@ struct Game {
     void spawnVehicle(const Design& d, float x, float y, int s = 0);
     void updateBattle(float dt);
     void fire(Unit& u, WeaponId w, Unit* tgt, int bIdx);
-    void damageUnit(Unit& t, const Unit& src, WeaponId w);
+    void damageUnit(Unit& t, const Unit& src, WeaponId w, bool he = false);
     void killUnit(Unit& t, const std::string& why);
+    // HE: the shell bursts at (x, y). Every man near it may die outright (by distance, calibre and how he lies)
+    void heBlast(float x, float y, WeaponId w, Unit& src, int skipId = -1); // skipId: a vehicle hit square on (its armour decides)
+    void hitBuilding(Unit& u, WeaponId w, int bIdx);
+    void muzzle(const Unit& u, WeaponId w, float& mx, float& my, float& mz) const;
+    void heEffect(float x, float y, float cal); // the explosion itself (visual)
+    void killMan(Unit& t, int i, float bx = -1, float by = -1, float power = 0); // man i of squad t falls (thrown from a burst at bx, by)
+    int manPosture(const Unit& u, int i) const;
+    bool fireHE(const Unit& u, const Unit* tgt, WeaponId w) const; // which shell a gun loads for this target
+    void updateDirect(Unit& u, float dt);      // a unit under direct control
+    void fireAt(Unit& u, WeaponId w, float ax, float ay); // direct control: a shot at a point on the map
     void updateTroops(float dt);
     void genBattlefield(int genW); // over columns 0..genW-1 (a versus game: one half, then turned round)
     void buildCover();             // coverStatic from the props on the battlefield

@@ -974,6 +974,19 @@ void Game::emitPuff(float x, float y, float z, float size, float life, Color c, 
 
 void Game::updateVisuals(float dt) {
     std::uniform_real_distribution<float> U01(0, 1);
+    // shell bursts: the flash and fireball, then clods of earth falling back
+    for (auto& b : blasts) b.t += dt;
+    blasts.erase(std::remove_if(blasts.begin(), blasts.end(), [](const Blast& b) { return b.t > 0.8f; }), blasts.end());
+    for (auto& d : debris) {
+        d.t += dt;
+        if (d.z > 0 || d.vz > 0) {
+            d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+            d.vz -= 6.5f * dt;
+            if (d.z <= 0) { d.z = 0.01f; d.vx = d.vy = d.vz = 0; }
+        }
+    }
+    debris.erase(std::remove_if(debris.begin(), debris.end(), [](const Debris& d) { return d.t > d.life; }), debris.end());
+    for (auto& c : craters) c.t += dt;
     // drifting smoke: rises, spreads, blown east-north-east by a light wind
     for (auto& p : puffs) {
         p.t += dt;

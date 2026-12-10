@@ -117,11 +117,6 @@ void Batch::flush() {
 }
 
 // ------------------------------------------------------------------ vector maths
-P3 operator+(P3 a, P3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-P3 operator-(P3 a, P3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-P3 operator*(P3 a, float k) { return {a.x * k, a.y * k, a.z * k}; }
-float dot3(P3 a, P3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-P3 cross3(P3 a, P3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 P3 norm3(P3 a) {
     float l = std::sqrt(dot3(a, a));
     return l > 1e-9f ? a * (1.0f / l) : P3{0, 0, 1};

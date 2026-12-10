@@ -258,7 +258,78 @@ void Game::exec(const Cmd& c) {
                 notify(s, tr("Rally point set. New units will gather there."), Color(1, 1, 1));
             }
             break;
-        case CMD_MOVE: moveOrder(s, ownUnits(*this, s, c.ids), c.fx, c.fy, (c.a & 1) != 0, c.fz, (c.a & 2) != 0); break;
+        case CMD_MOVE: {
+            auto us = ownUnits(*this, s, c.ids);
+            moveOrder(s, us, c.fx, c.fy, (c.a & 1) != 0, c.fz, (c.a & 2) != 0);
+            for (int i : us) units[i].running = (c.a & 4) != 0 && units[i].kind == UK_INF && units[i].hasMove;
+            break;
+        }
+        case CMD_STANCE: {
+            int st = std::clamp((int)c.a, (int)ST_AUTO, (int)ST_PRONE);
+            int n = 0;
+            for (int i : ownUnits(*this, s, c.ids)) {
+                Unit& u = units[i];
+                if (u.kind != UK_INF) continue;
+                u.stance = st;
+                if (st != ST_AUTO && u.order == ORD_PRONE) u.order = ORD_NONE; // the stance replaces "go prone"
+                n++;
+            }
+            static const char* names[4] = {N_("Stance: the men decide"), N_("Stance: stand"), N_("Stance: crouch"), N_("Stance: prone")};
+            if (n) notify(s, tr(names[st]), Color(0.8f, 0.9f, 1));
+            break;
+        }
+        case CMD_FIREMODE: {
+            int fm = std::clamp((int)c.a, (int)FM_FREE, (int)FM_HOLD);
+            int n = 0;
+            for (int i : ownUnits(*this, s, c.ids)) { units[i].fireMode = fm; n++; }
+            static const char* names[3] = {N_("Fire at will"), N_("Return fire only"), N_("Hold fire")};
+            if (n) notify(s, tr(names[fm]), Color(0.8f, 0.9f, 1));
+            break;
+        }
+        case CMD_AMMO: {
+            int am = std::clamp((int)c.a, (int)AM_AUTO, (int)AM_HE);
+            int n = 0;
+            for (int i : ownUnits(*this, s, c.ids))
+                if (units[i].w1 >= W_GUN1) { units[i].ammo = am; n++; }
+            static const char* names[3] = {N_("Ammunition: by target (AP for armour, HE for the rest)"), N_("Ammunition: AP"), N_("Ammunition: HE")};
+            if (n) notify(s, tr(names[am]), Color(0.8f, 0.9f, 1));
+            break;
+        }
+        case CMD_STOP:
+            for (int i : ownUnits(*this, s, c.ids)) {
+                Unit& u = units[i];
+                u.hasMove = u.hasFace = u.running = false;
+                u.hasPost = true; u.postX = u.x; u.postY = u.y;
+            }
+            break;
+        case CMD_DIRECT: {
+            auto us = ownUnits(*this, s, c.ids);
+            if (us.empty()) break;
+            for (auto& u : units) // one unit at a time per player
+                if (u.team == s && u.dc && (c.a == 0 || u.id != units[us[0]].id)) { u.dc = false; u.dcFire = 0; u.dcMx = u.dcMy = 0; u.running = false; }
+            Unit& u = units[us[0]];
+            if (c.a) {
+                if (u.towed && u.moving) break;
+                u.dc = true;
+                clearOrder(u);
+                u.hasMove = u.hasFace = false;
+                u.dcAx = u.x + std::cos(u.turret) * 3; u.dcAy = u.y + std::sin(u.turret) * 3;
+                u.dcMx = u.dcMy = 0; u.dcFire = 0; u.dcSprint = false;
+            }
+            break;
+        }
+        case CMD_DRIVE: {
+            auto us = ownUnits(*this, s, c.ids);
+            if (us.empty() || !units[us[0]].dc) break;
+            Unit& u = units[us[0]];
+            u.dcMx = std::clamp(c.fx, -1.0f, 1.0f);
+            u.dcMy = std::clamp(c.fy, -1.0f, 1.0f);
+            u.dcAx = std::clamp(c.x / 100.0f, 0.0f, (float)MAP_W);
+            u.dcAy = std::clamp(c.y / 100.0f, 0.0f, (float)MAP_H);
+            u.dcFire = c.a & 3;
+            u.dcSprint = c.b != 0;
+            break;
+        }
         case CMD_DIG: {
             int n = 0, inTrench = 0;
             for (int i : ownUnits(*this, s, c.ids)) {
@@ -439,6 +510,7 @@ uint32_t stateHash(const Game& g, std::vector<std::pair<std::string, uint32_t>>*
         Hasher h;
         for (auto& u : g.units) {
             h.i(u.id); h.i(u.team); h.i(u.alive); h.f(u.x); h.f(u.y); h.f(u.facing); h.f(u.turret);
+            h.i(u.stance); h.i(u.fireMode); h.i(u.ammo); h.i(u.dc); h.i(u.men);
             h.f(u.hp); h.i(u.men); h.i(u.target); h.i(u.targetB); h.i(u.hasMove); h.f(u.mx); h.f(u.my);
             h.f(u.rl1); h.f(u.rl2); h.f(u.rl3); h.i(u.order); h.f(u.dig); h.i(u.crewAlive); h.f(u.burnT);
             for (auto& m : u.troops) { h.f(m.x); h.f(m.y); }

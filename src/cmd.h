@@ -29,7 +29,7 @@ enum CmdType : uint8_t {
     CMD_SELL,        // item a: b of them (-1 all)
     CMD_RESEARCH,    // start research a
     CMD_RALLY,       // rally point fx, fy
-    CMD_MOVE,        // units ids to fx, fy; fz = facing; a: bit 1 faced (right-drag), bit 2 plain (Ctrl: no cover)
+    CMD_MOVE,        // units ids to fx, fy; fz = facing; a: bit 1 faced (right-drag), bit 2 plain (Ctrl: no cover), bit 4 run (double right-click)
     CMD_DIG,         // units ids dig foxholes
     CMD_COVER,       // units ids take cover
     CMD_SPLIT,       // squad ids[0] splits
@@ -41,6 +41,13 @@ enum CmdType : uint8_t {
     CMD_PAUSE,       // a = 1 pause, 0 go on (versus: either player)
     CMD_SURRENDER,   // the side gives up (or left the game)
     CMD_EARLYWAVE,   // single player: "we are ready - attack now"
+    CMD_STANCE,      // units ids: stance a (Stance)
+    CMD_FIREMODE,    // units ids: fire mode a (FireMode)
+    CMD_AMMO,        // units ids: guns load a (AmmoSel)
+    CMD_STOP,        // units ids halt where they are
+    CMD_DIRECT,      // unit ids[0]: a = 1 the player takes direct control, 0 lets go
+    CMD_DRIVE,       // unit ids[0] under direct control: fx, fy = move (see Unit::dcMx), x, y = aim point (1/100 tile),
+                     // a = triggers held (bit 1 main, bit 2 MG), b = 1 sprint
     CMD_COUNT
 };
 

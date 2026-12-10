@@ -15,7 +15,7 @@
 
 // both games must have this, the same operating system and the same build of the simulation
 // (2: the C runtime is linked into the exe and its FMA3 maths is off, see main(): results differ from 1)
-static const char* VS_VERSION = "2";
+static const char* VS_VERSION = "3";
 
 static std::string platformName() {
     std::string p =

@@ -52,6 +52,12 @@ struct App {
     float rStartX = 0, rStartY = 0, rSx = 0, rSy = 0; // ground and screen point where the right button went down
     float panX = 0, panY = 0;
     float grabX = 0, grabY = 0; // ground point held while middle-dragging
+    float lastRClickT = -10, lastRClickX = 0, lastRClickY = 0; // double right-click = sprint there
+    // direct control (E): the unit this player drives with WASD and aims with the mouse; -1 none
+    int dcUnit = -1;
+    Cmd dcSent;            // the last control state sent (a new one goes out when it changes)
+    float dcSendT = 0;
+    bool dcPending = false; // asked for it, the order hasn't landed yet
 
     // windows
     bool showLogistics = false, showLabour = false, showArmory = false, showDesign = false;
@@ -88,13 +94,23 @@ struct App {
 };
 
 void drawWorld(App& a, Batch& b);
+// --gallery: loose figures drawn on the map (a line-up of every soldier pose)
+struct PoseDemo {
+    float x, y, facing;
+    int faction, pose, weapon;
+    float phase;
+};
+extern std::vector<PoseDemo> g_poseDemo;
 void loadOptions(App& a);
 void saveOptions(const App& a);
 // send the selected units to (px, py): infantry clicked next to cover takes cover there (unless plain);
 // faced = right-dragged, ang = the heading to take on arrival
-void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain);
+void issueOrder(App& a, float px, float py, bool faced, float ang, bool plain, bool run = false);
 void orderDigSelected(App& a);
 void orderCoverSelected(App& a);
+// Gates of Hell style orders for the selected units (stance, fire mode, ammunition, stop) and direct control
+void orderSelected(App& a, int cmdType, int value);
+void toggleDirect(App& a);   // take direct control of the (first) selected unit, or let go
 void drawWorldOverlay(App& a);   // ImGui background-list text & bars
 void drawUI(App& a);
 void researchWindow(App& a);      // versus (versus.cpp)

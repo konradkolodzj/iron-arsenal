@@ -26,6 +26,14 @@ static bool inTrench(const Game& g, float x, float y) {
     int i = g.at((int)x, (int)y);
     return i >= 0 && g.buildings[i].type == B_TRENCH;
 }
+// how fast a squad moves for the way it goes: crawling, crouched, upright or sprinting
+static float stanceSpeed(const Unit& u) {
+    if (u.kind != UK_INF) return 1.0f;
+    if (u.stance == ST_PRONE) return 0.3f;
+    if (u.stance == ST_CROUCH) return 0.65f;
+    if (u.running || (u.dc && u.dcSprint)) return 1.6f;
+    return 1.0f;
+}
 
 Unit& Game::spawnPlayerInfantry(int what, int s) {
     Unit u;
@@ -337,8 +345,15 @@ static void shellPath(const Unit& t, float ex, float ey, float ez, float dx, flo
     }
 }
 
-void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
-    const Weapon& W = WEAPONS[w];
+void Game::damageUnit(Unit& t, const Unit& src, WeaponId w, bool he) {
+    Weapon Wsel = WEAPONS[w];
+    if (he) { // a high-explosive shell on armour: only thin plates give way, and it does less inside
+        Wsel.pen = Wsel.caliber * 0.2f;
+        Wsel.penLoss = 0;
+        Wsel.shell = SH_HEAT;
+        Wsel.dmgHard *= 0.75f;
+    }
+    const Weapon& W = Wsel;
     float scale = infScale(src, w);
     float dmg = 0;
     if (t.kind == UK_INF || t.kind == UK_ATGUN) {
@@ -625,30 +640,10 @@ void Game::damageUnit(Unit& t, const Unit& src, WeaponId w) {
     else if (t.hp <= 0) killUnit(t, N_("Destroyed!"));
 }
 
-void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
-    const Weapon& W = WEAPONS[w];
-    float tx, ty;
-    if (tgt) { tx = tgt->x; ty = tgt->y; }
-    else {
-        Building& b = buildings[bIdx];
-        tx = b.x + b.w * 0.5f; ty = b.y + b.h * 0.5f;
-    }
-    float dist = std::hypot(tx - u.x, ty - u.y);
-    float chance;
-    if (tgt) {
-        chance = W.acc * tgt->size * (1.0f - 0.45f * dist / W.range);
-        if (u.moving) chance *= u.kind == UK_VEHICLE ? u.moveAcc : 0.55f;
-        if (tgt->moving) chance *= 0.85f;
-        if (tgt->kind != UK_VEHICLE && inTrench(*this, tgt->x, tgt->y)) chance *= 0.4f;
-        else if (tgt->kind == UK_INF) chance *= 1.0f - protection(*tgt, u.x, u.y);
-        if (u.kind == UK_VEHICLE) chance *= u.accK;
-    } else chance = 0.9f;
-    bool hit = frand(rng, 0, 1) < chance;
-    float ex = tx, ey = ty;
-    if (!hit) { ex += frand(rng, -1.2f, 1.2f); ey += frand(rng, -1.2f, 1.2f); }
-    bool big = w >= W_GUN1;
-    float mz = u.kind == UK_INF ? 0.25f : (u.kind == UK_ATGUN ? 0.3f : 0.5f);
+// where a shot leaves the unit (the man who fires, or the muzzle of the gun)
+void Game::muzzle(const Unit& u, WeaponId w, float& mx, float& my, float& mz) const {
     float ml = u.kind == UK_INF ? 0.3f : (u.kind == UK_ATGUN ? 0.7f : 0.55f + 0.12f * u.gunTier);
+    mz = u.kind == UK_INF ? 0.25f : (u.kind == UK_ATGUN ? 0.3f : 0.5f);
     float ox = u.x, oy = u.y;
     if (u.kind == UK_INF && !u.troops.empty()) { // the shot comes from one of the men (the gunner fires the team weapon)
         int i = (w == W_MG || w == W_ATRIFLE) ? 0 : (int)(hash01(u.id, (int)(time * 13)) * u.troops.size()) % (int)u.troops.size();
@@ -658,36 +653,126 @@ void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
             if (nc > 0) i = cand[(int)(hash01(u.id, (int)(time * 13) + (int)tracers.size()) * nc) % nc];
         }
         ox = u.troops[i].x; oy = u.troops[i].y;
+        if (manPosture(u, i) == PO_PRONE) mz = 0.1f;
     }
-    float mx = ox + std::cos(u.turret) * ml, my = oy + std::sin(u.turret) * ml;
+    mx = ox + std::cos(u.turret) * ml;
+    my = oy + std::sin(u.turret) * ml;
+}
+
+bool Game::fireHE(const Unit& u, const Unit* tgt, WeaponId w) const {
+    if (w < W_GUN1) return false;
+    if (u.ammo == AM_HE) return true;
+    if (u.ammo == AM_AP) return false;
+    return !tgt || tgt->kind != UK_VEHICLE; // armour-piercing for armour, high explosive for everything else
+}
+
+// small-arms fire: how much of it the way the men hold themselves lets through (lying down shows little)
+static float postureK(const Game& g, const Unit& t) {
+    if (t.troops.empty()) return 1.0f;
+    float sum = 0;
+    for (int i = 0; i < (int)t.troops.size(); i++) {
+        int po = g.manPosture(t, i);
+        sum += po == PO_PRONE ? 0.55f : (po == PO_CROUCH ? 0.8f : 1.0f);
+    }
+    return sum / t.troops.size();
+}
+
+// high explosive: how hard the men are to land a shell among (standing in the open: easy)
+static float burstK(const Game& g, const Unit& t) {
+    if (t.troops.empty()) return 1.0f;
+    float sum = 0;
+    for (int i = 0; i < (int)t.troops.size(); i++) {
+        int po = g.manPosture(t, i);
+        sum += po == PO_DUG ? 0.45f : (po == PO_PRONE ? 0.55f : (po == PO_CROUCH ? 0.85f : 1.0f));
+    }
+    return sum / t.troops.size();
+}
+
+void Game::hitBuilding(Unit& u, WeaponId w, int bIdx) {
+    const Weapon& W = WEAPONS[w];
+    Building& b = buildings[bIdx];
+    float scale = infScale(u, w);
+    float dmg = (w >= W_GUN1 ? W.dmgHard : W.dmgSoft * 0.6f) * scale;
+    b.hp -= dmg;
+    if (b.hp <= 0 && b.alive) {
+        booms.push_back({b.x + b.w * 0.5f, b.y + b.h * 0.5f, 1.2f, 2.2f});
+        if (b.type == B_HQ) {
+            gameOver = true;
+            winner = 1 - b.owner;
+            notify(b.owner, tr("The headquarters has fallen."), Color(1, 0.2f, 0.2f));
+            if (versus) notify(1 - b.owner, tr("The enemy headquarters has fallen!"), Color(0.5f, 1, 0.5f));
+        } else notify(b.owner, trf("%s destroyed by enemy fire!", tr(BDEFS[b.type].name)), Color(1, 0.4f, 0.3f));
+        demolish(bIdx, false);
+    }
+}
+
+void Game::fire(Unit& u, WeaponId w, Unit* tgt, int bIdx) {
+    const Weapon& W = WEAPONS[w];
+    float tx, ty;
+    if (tgt) { tx = tgt->x; ty = tgt->y; }
+    else {
+        Building& b = buildings[bIdx];
+        tx = b.x + b.w * 0.5f; ty = b.y + b.h * 0.5f;
+    }
+    bool big = w >= W_GUN1;
+    bool he = big && fireHE(u, tgt, w);
+    bool burst = he && tgt && tgt->kind != UK_VEHICLE; // aimed at the ground among the men (or at the gun)
+    if (burst && tgt->kind == UK_INF && !tgt->troops.empty()) { // the gunner lays on one of the men
+        const Soldier& m = tgt->troops[(size_t)(frand(rng, 0, 0.999f) * tgt->troops.size()) % tgt->troops.size()];
+        tx = m.x; ty = m.y;
+    }
+    if (tgt) tgt->shotAtT = time;
+    float dist = std::hypot(tx - u.x, ty - u.y);
+    float chance;
+    if (tgt) {
+        chance = W.acc * (burst ? 1.0f : tgt->size) * (1.0f - 0.45f * dist / W.range);
+        if (u.moving) chance *= u.kind == UK_VEHICLE ? u.moveAcc : 0.55f;
+        if (tgt->moving) chance *= 0.85f;
+        if (!burst) {
+            if (tgt->kind != UK_VEHICLE && inTrench(*this, tgt->x, tgt->y)) chance *= 0.4f;
+            else if (tgt->kind == UK_INF) chance *= (1.0f - protection(*tgt, u.x, u.y)) * postureK(*this, *tgt);
+        } else if (tgt->kind == UK_INF) {
+            // a flat-trajectory shell at men lying down or in a hole: aimed a hair high it flies over and bursts far
+            // behind, a hair low it bursts short - landing it right among them takes luck
+            chance *= burstK(*this, *tgt) * (1.0f - 0.5f * protection(*tgt, u.x, u.y));
+        } else chance *= tgt->size; // a gun: low behind its shield, a small thing to drop a shell beside
+        if (u.kind == UK_VEHICLE) chance *= u.accK;
+        if (u.kind == UK_INF && !u.moving && !u.troops.empty() && manPosture(u, 0) != PO_STAND) chance *= 1.12f; // steadier lying or kneeling
+        if (u.dc) chance = std::min(0.95f, chance * 1.2f); // a player aiming by hand
+    } else chance = 0.9f;
+    bool hit = frand(rng, 0, 1) < chance;
+    float ex = tx, ey = ty;
+    if (burst) { // close to the man aimed at, or over / short along the line of fire
+        float dl = std::max(0.01f, dist), fx = (tx - u.x) / dl, fy = (ty - u.y) / dl;
+        float along, across;
+        if (hit) { along = frand(rng, -0.45f, 0.45f); across = frand(rng, -0.2f, 0.2f); }
+        else {
+            along = frand(rng, 0.7f, 2.6f) * (frand(rng, 0, 1) < 0.5f ? -1.0f : 1.0f);
+            across = frand(rng, -0.8f, 0.8f);
+        }
+        ex = tx + fx * along - fy * across;
+        ey = ty + fy * along + fx * across;
+    } else if (!hit) { ex += frand(rng, -1.2f, 1.2f); ey += frand(rng, -1.2f, 1.2f); }
+    ex = std::clamp(ex, 0.1f, MAP_W - 0.1f);
+    ey = std::clamp(ey, 0.1f, MAP_H - 0.1f);
+    float mx, my, mz;
+    muzzle(u, w, mx, my, mz);
     Tracer trc{mx, my, ex, ey, big ? 0.18f : 0.08f, big ? 1.0f : (w == W_ATRIFLE ? 0.5f : 0.0f)};
-    trc.z0 = mz; trc.z1 = hit && tgt ? (tgt->kind == UK_VEHICLE ? 0.35f : 0.15f) : 0.05f;
+    trc.z0 = mz; trc.z1 = hit && tgt && !burst ? (tgt->kind == UK_VEHICLE ? 0.35f : 0.15f) : 0.05f;
     tracers.push_back(trc);
     if (big) {
-        booms.push_back({ex, ey, 0.45f, 0.4f + 0.15f * (w - W_GUN1)});
+        if (!he) booms.push_back({ex, ey, 0.45f, 0.4f + 0.15f * (w - W_GUN1)});
         // muzzle blast and dust
         emitPuff(mx, my, mz, 0.22f + 0.04f * (w - W_GUN1), 1.4f, Color(0.78f, 0.76f, 0.72f, 0.55f), 0.25f, 0.35f);
         if (u.kind == UK_ATGUN) emitPuff(u.x, u.y, 0.05f, 0.35f, 1.8f, Color(0.62f, 0.56f, 0.44f, 0.45f), 0.15f, 0.6f);
-        if (!hit) emitPuff(ex, ey, 0.05f, 0.3f, 2.0f, Color(0.42f, 0.36f, 0.28f, 0.6f), 0.5f, 0.3f); // shell burst dirt
+        if (!hit && !he) emitPuff(ex, ey, 0.05f, 0.3f, 2.0f, Color(0.42f, 0.36f, 0.28f, 0.6f), 0.5f, 0.3f); // a solid shot kicks up dirt
     }
+    // every HE shell bursts where it lands: men around it die (a direct hit on a vehicle: the hull takes the rest)
+    if (he) heBlast(ex, ey, w, u, hit && tgt && tgt->kind == UK_VEHICLE ? tgt->id : -1);
     if (!hit) return;
-    if (tgt) damageUnit(*tgt, u, w);
-    else {
-        Building& b = buildings[bIdx];
-        float scale = infScale(u, w);
-        float dmg = (big ? W.dmgHard : W.dmgSoft * 0.6f) * scale;
-        b.hp -= dmg;
-        if (b.hp <= 0 && b.alive) {
-            booms.push_back({tx, ty, 1.2f, 2.2f});
-            if (b.type == B_HQ) {
-                gameOver = true;
-                winner = 1 - b.owner;
-                notify(b.owner, tr("The headquarters has fallen."), Color(1, 0.2f, 0.2f));
-                if (versus) notify(1 - b.owner, tr("The enemy headquarters has fallen!"), Color(0.5f, 1, 0.5f));
-            } else notify(b.owner, trf("%s destroyed by enemy fire!", tr(BDEFS[b.type].name)), Color(1, 0.4f, 0.3f));
-            demolish(bIdx, false);
-        }
-    }
+    if (tgt) {
+        if (!burst && tgt->alive) damageUnit(*tgt, u, w, he);
+    } else hitBuilding(u, w, bIdx);
 }
 
 void Game::updateBattle(float dt) {
@@ -723,6 +808,11 @@ void Game::updateBattle(float dt) {
         u.rl3 -= dt;
         u.bob += dt;
         float maxRange = std::max(WEAPONS[u.w1].range, WEAPONS[u.w2].range);
+        if (u.dc) { // a player drives it
+            updateDirect(u, dt);
+            if (gameOver) return;
+            continue;
+        }
 
         // ---- target acquisition
         u.scanT -= dt;
@@ -781,6 +871,7 @@ void Game::updateBattle(float dt) {
         if (u.team == 0 || versus) { // commanded by a player (the computer's waves march on the HQ)
             if (u.hasMove) { gx = u.mx; gy = u.my; wantMove = true; u.hasPost = false; }
             else {
+                u.running = false;
                 if (!u.hasPost) { u.hasPost = true; u.postX = u.x; u.postY = u.y; }
                 // step out (up to 4 tiles from the post) to reach a visible target just out of range,
                 // otherwise drift back to the post. AT guns stay put.
@@ -819,10 +910,10 @@ void Game::updateBattle(float dt) {
             float dx = gx - u.x, dy = gy - u.y;
             float d = std::hypot(dx, dy);
             if (d < 0.12f) {
-                if (u.hasMove) { u.hasMove = false; u.hasPost = true; u.postX = gx; u.postY = gy; }
+                if (u.hasMove) { u.hasMove = false; u.hasPost = true; u.postX = gx; u.postY = gy; u.running = false; }
             } else {
                 float a = std::atan2(dy, dx);
-                float step = u.speed * dt;
+                float step = u.speed * dt * (u.kind == UK_INF ? stanceSpeed(u) : 1.0f);
                 if (u.kind == UK_VEHICLE) {
                     u.facing = rotateToward(u.facing, a, u.turnRate * dt);
                     float off = std::fabs(angDiff(u.facing, a));
@@ -894,6 +985,9 @@ void Game::updateBattle(float dt) {
             rl = W.reload * frand(rng, 0.9f, 1.15f) * k;
         };
         if (u.kind == UK_VEHICLE && u.stunT > 0) continue;
+        // fire at will; return fire only when shot at lately; hold fire. Sprinting men don't stop to shoot.
+        if (u.fireMode == FM_HOLD || (u.fireMode == FM_RETURN && time - u.shotAtT > 6.0f)) continue;
+        if (u.running && u.moving) continue;
         if (aligned && !(u.kind == UK_VEHICLE && u.gunOut)) tryFire(u.w1, u.rl1);
         bool secAligned = u.kind == UK_INF || std::fabs(angDiff(u.turret, a)) < 0.3f || u.dk == DK_HALFTRACK;
         if (secAligned) tryFire(u.w2, u.rl2);
@@ -947,7 +1041,17 @@ void Game::slotOffset(const Unit& u, int i, float& lx, float& ly) {
 }
 
 void Game::updateTroops(float dt) {
-    for (auto& f : fallen) f.t += dt;
+    for (auto& f : fallen) {
+        f.t += dt;
+        if (f.z > 0 || f.vz > 0) { // thrown by a burst: flies, tumbles, lands
+            f.x = std::clamp(f.x + f.vx * dt, 0.1f, MAP_W - 0.1f);
+            f.y = std::clamp(f.y + f.vy * dt, 0.1f, MAP_H - 0.1f);
+            f.z += f.vz * dt;
+            f.vz -= 9.8f / 4.5f * dt;
+            f.facing += f.spin * dt;
+            if (f.z <= 0) { f.z = 0; f.vx = f.vy = f.vz = f.spin = 0; }
+        }
+    }
     fallen.erase(std::remove_if(fallen.begin(), fallen.end(), [](const Fallen& f) { return f.t > 150; }), fallen.end());
     if (fallen.size() > 400) fallen.erase(fallen.begin(), fallen.begin() + (fallen.size() - 400));
     std::vector<Soldier*> all;
@@ -1008,7 +1112,7 @@ void Game::updateTroops(float dt) {
             if (m.fixed) { tx = m.fx; ty = m.fy; }
             float dx = tx - m.x, dy = ty - m.y, d = std::sqrt(dx * dx + dy * dy);
             if (d > 8) { m.x = tx; m.y = ty; d = 0; } // dismounted or teleported
-            float run = u.speed * (d > 1.2f ? 1.9f : 1.3f);
+            float run = u.speed * (d > 1.2f ? 1.9f : 1.3f) * stanceSpeed(u);
             if (d > 0.12f) {
                 float st = std::min(d, run * dt);
                 m.x += dx / d * st; m.y += dy / d * st;
@@ -1279,4 +1383,268 @@ void Game::formation(const std::vector<int>& sel, float px, float py, float fa, 
             out[ord[k]] = {std::clamp(px + rx * c - fx * back, 0.5f, MAP_W - 0.5f), std::clamp(py + ry * c - fy * back, 0.5f, MAP_H - 0.5f)};
         }
     }
+}
+
+// ------------------------------------------------------------------ HE shells, postures, direct control
+int Game::manPosture(const Unit& u, int i) const {
+    if (i < 0 || i >= (int)u.troops.size()) return PO_STAND;
+    const Soldier& m = u.troops[i];
+    bool atSpot = m.fixed && std::hypot(m.x - m.fx, m.y - m.fy) < 0.25f;
+    if (inTrench(*this, m.x, m.y) || (atSpot && m.hole && u.dig > 0.6f)) return PO_DUG;
+    bool ducking = time - u.shotAtT < 4.0f; // under fire the men keep their heads down
+    if (m.moving) {
+        if (u.stance == ST_PRONE) return PO_PRONE;
+        if (u.stance == ST_CROUCH || (u.stance == ST_AUTO && ducking && !u.running && !(u.dc && u.dcSprint))) return PO_CROUCH;
+        return PO_STAND;
+    }
+    bool special = u.designed ? (m.weapon == W_MG || m.weapon == W_ATRIFLE) : (i == 0 && (u.w1 == W_MG || u.w1 == W_ATRIFLE));
+    if (u.stance == ST_PRONE || u.order == ORD_PRONE || (u.order == ORD_COVER && atSpot && !m.cover)) return PO_PRONE;
+    if (u.order == ORD_COVER && atSpot) return special ? PO_PRONE : PO_CROUCH;
+    if (u.stance == ST_CROUCH) return PO_CROUCH;
+    if (u.stance == ST_STAND) return PO_STAND;
+    if (special) return PO_PRONE; // machine guns and AT rifles fire lying down
+    bool engaged = !u.moving && (u.target >= 0 || time - u.lastFired < 2.0f);
+    if (engaged) return (i + u.id) % 3 == 0 ? PO_PRONE : (i % 2 ? PO_CROUCH : PO_STAND);
+    return ducking ? PO_CROUCH : PO_STAND;
+}
+
+// man i of squad t is killed; a burst at (bx, by) throws him away from it
+void Game::killMan(Unit& t, int i, float bx, float by, float power) {
+    if (!t.alive || t.kind != UK_INF || i < 0 || i >= (int)t.troops.size()) return;
+    Soldier m = t.troops[i];
+    int fac = sd[t.team].faction;
+    int wpn = t.designed ? (m.weapon ? m.weapon : (int)W_RIFLE) : (i == 0 ? (int)t.w1 : (int)W_RIFLE);
+    if (t.designed && wpn != W_RIFLE) // a rifleman picks up the fallen man's MG or AT rifle
+        for (int j = 0; j < (int)t.troops.size(); j++)
+            if (j != i && t.troops[j].weapon == W_RIFLE) { t.troops[j].weapon = wpn; wpn = W_RIFLE; break; }
+    Fallen f{m.x, m.y, m.facing + hash01(t.id, (int)fallen.size()) * 2 - 1, 0, fac, wpn};
+    f.lie = (int)(hash01(t.id * 7 + i, (int)fallen.size() + 3) * 2.999f);
+    if (bx >= 0 && power > 0) {
+        float dx = m.x - bx, dy = m.y - by, d = std::max(0.05f, std::hypot(dx, dy));
+        if (d < 0.06f) { dx = std::cos(m.facing); dy = std::sin(m.facing); d = 1; }
+        float v = std::min(1.4f, power * 0.016f * (0.7f + 0.6f * hash01(t.id, i + 11))); // a few metres, a metre up
+        f.vx = dx / d * v * 0.6f;
+        f.vy = dy / d * v * 0.6f;
+        f.vz = v * 0.7f;
+        f.z = 0.01f;
+        f.spin = (hash01(t.id + 5, i) - 0.5f) * 7;
+    }
+    fallen.push_back(f);
+    t.troops.erase(t.troops.begin() + i);
+    if (t.designed) refreshSquadWeapons(t);
+    float per = t.maxMen > 0 ? t.maxHp / t.maxMen : t.hp;
+    t.men = std::max(0, t.men - 1);
+    t.hp = std::min(t.hp - per, t.men * per);
+    if (t.men <= 0 || t.hp <= 0.001f) killUnit(t, "");
+}
+
+// the explosion: a flash, a fireball, a fountain of earth and smoke, clods flying, a fresh crater
+void Game::heEffect(float x, float y, float cal) {
+    float k = cal / 75.0f; // 0.5 (37-40 mm) .. 1.2 (88 mm)
+    std::uniform_real_distribution<float> U(0, 1);
+    blasts.push_back({x, y, 0, cal});
+    for (int i = 0, n = 10 + (int)(8 * k); i < n; i++) // the fountain of earth thrown straight up
+        emitPuff(x + (U(vrng) - 0.5f) * 0.25f * k, y + (U(vrng) - 0.5f) * 0.25f * k, 0.08f, (0.14f + 0.16f * U(vrng)) * k,
+                 0.9f + 0.9f * U(vrng), Color(0.3f, 0.24f, 0.17f, 0.92f), (1.6f + 2.8f * U(vrng)) * k, 0.55f * k);
+    for (int i = 0, n = 6 + (int)(6 * k); i < n; i++) // the dark column of earth and smoke
+        emitPuff(x + (U(vrng) - 0.5f) * 0.3f * k, y + (U(vrng) - 0.5f) * 0.3f * k, 0.05f + U(vrng) * 0.5f * k, (0.26f + 0.22f * U(vrng)) * k,
+                 2.6f + 2.5f * U(vrng), Color(0.2f, 0.17f, 0.14f, 0.85f), 0.6f + 1.9f * U(vrng) * k, 0.3f * k);
+    for (int i = 0; i < 4; i++) // grey smoke that hangs about
+        emitPuff(x, y, 0.15f + 0.2f * i * k, 0.45f * k, 5.0f + 3.0f * U(vrng), Color(0.4f, 0.38f, 0.34f, 0.5f), 0.22f, 0.45f * k);
+    for (int i = 0; i < 12; i++) { // dust rolling out along the ground
+        if (puffs.size() > 1800) break;
+        float a = i * 2 * PI_F / 12 + U(vrng) * 0.4f;
+        Puff p;
+        p.x = x + std::cos(a) * 0.15f; p.y = y + std::sin(a) * 0.15f; p.z = 0.04f;
+        float v = (1.4f + 0.8f * U(vrng)) * k;
+        p.vx = std::cos(a) * v; p.vy = std::sin(a) * v; p.vz = 0.08f;
+        p.t = 0; p.life = 1.6f + U(vrng);
+        p.size = 0.22f * k; p.grow = 0.5f * k;
+        p.col = Color(0.55f, 0.48f, 0.38f, 0.55f);
+        puffs.push_back(p);
+    }
+    for (int i = 0, n = 26 + (int)(18 * k); i < n && debris.size() < 1200; i++) { // clods and stones on arcs
+        float a = U(vrng) * 2 * PI_F, el = 0.55f + 0.95f * U(vrng);
+        float v = (1.2f + 2.8f * U(vrng)) * std::sqrt(k);
+        float c = 0.12f + 0.14f * U(vrng);
+        debris.push_back({x, y, 0.05f, std::cos(a) * std::cos(el) * v, std::sin(a) * std::cos(el) * v, std::sin(el) * v * 1.3f, 0,
+                          3.0f + 3.0f * U(vrng), (0.03f + 0.06f * U(vrng) * U(vrng) + 0.02f) * std::sqrt(k), Color(c * 1.25f, c, c * 0.8f)});
+    }
+    craters.push_back({x, y, (0.22f + 0.2f * k) * (0.85f + 0.3f * U(vrng)), 0});
+    if (craters.size() > 160) craters.erase(craters.begin());
+}
+
+void Game::heBlast(float x, float y, WeaponId w, Unit& src, int skipId) {
+    const Weapon& W = WEAPONS[w];
+    float cal = W.caliber;
+    heEffect(x, y, cal);
+    // lethal radii (m -> tiles). Inside ri nobody lives (a man in a hole: half the time); up to rk a man in the open
+    // always falls; fragments reach rf, thinning out. Lying down cuts the risk to a third, a trench or foxhole to
+    // about a fifteenth (British WW2 field studies); solid cover between him and the burst helps too.
+    const float M = 1.0f / 4.5f;
+    float ri = 0.02f * cal * M, rk = 0.045f * cal * M, rf = 0.16f * cal * M;
+    for (auto& t : units) {
+        if (!t.alive || t.id == skipId) continue;
+        float cd = std::hypot(t.x - x, t.y - y);
+        if (cd > rf + 4.0f) continue;
+        if (t.kind == UK_INF) {
+            int killed = 0;
+            bool near = false;
+            for (int i = (int)t.troops.size() - 1; i >= 0 && t.alive; i--) {
+                const Soldier& m = t.troops[i];
+                float d = std::hypot(m.x - x, m.y - y);
+                if (d > rf) continue;
+                near = true;
+                int po = manPosture(t, i);
+                float p;
+                if (d < ri) p = po == PO_DUG ? 0.5f : 1.0f;
+                else {
+                    p = d < rk ? 1.0f : (rf - d) / (rf - rk) * (rf - d) / (rf - rk);
+                    p *= po == PO_DUG ? 0.07f : (po == PO_PRONE ? 0.33f : (po == PO_CROUCH ? 0.7f : 1.0f));
+                    if (m.cover && m.fixed && std::hypot(m.x - m.fx, m.y - m.fy) < 0.25f) {
+                        float ax = m.cx - m.x, ay = m.cy - m.y, bx = x - m.x, by = y - m.y;
+                        float la = std::hypot(ax, ay), lb = std::hypot(bx, by);
+                        if (la < 0.06f || (lb > 0.01f && (ax * bx + ay * by) / (la * lb) > 0.35f)) p *= 1.0f - m.cstr;
+                    }
+                }
+                if (frand(rng, 0, 1) < p) {
+                    killMan(t, i, x, y, cal * (1.0f - d / rf));
+                    killed++;
+                }
+            }
+            if (near && t.alive) {
+                t.shotAtT = time;
+                if (killed) {
+                    t.flash = 0.15f;
+                    ftexts.push_back({t.x, t.y, 1.2f, "-" + std::to_string(killed), Color(1, 0.6f, 0.5f)});
+                }
+            }
+        } else if (t.kind == UK_ATGUN) {
+            if (cd > rf) continue;
+            t.shotAtT = time;
+            // the crew kneels behind the shield: a burst beside the gun hurts them, splinters from further off seldom
+            float p = cd < rk ? 1.0f : 0.35f * (rf - cd) / (rf - rk) * (rf - cd) / (rf - rk);
+            if (frand(rng, 0, 1) < p) damageUnit(t, src, w);
+            if (cd < ri && t.alive) damageUnit(t, src, w);              // right on the gun
+        } else if (t.arm.openTop && cd < rk + 0.4f && frand(rng, 0, 1) < 0.6f) {
+            damageUnit(t, src, W_MG); // fragments into an open fighting compartment
+        }
+    }
+}
+
+// a player's shot at a point on the map (direct control)
+void Game::fireAt(Unit& u, WeaponId w, float ax, float ay) {
+    const Weapon& W = WEAPONS[w];
+    float dx = ax - u.x, dy = ay - u.y, d = std::hypot(dx, dy);
+    float maxR = W.range * 1.15f;
+    if (d > maxR) { ax = u.x + dx / d * maxR; ay = u.y + dy / d * maxR; d = maxR; }
+    // whatever is under the cross-hair (friend or foe: the player decides)
+    Unit* tgt = nullptr;
+    float best = 1e9f;
+    for (auto& o : units) {
+        if (!o.alive || o.id == u.id) continue;
+        float od = std::hypot(o.x - ax, o.y - ay), r = o.kind == UK_VEHICLE ? 0.9f : 0.7f;
+        if (o.kind == UK_INF) {
+            r = 0.45f;
+            for (auto& m : o.troops) od = std::min(od, std::hypot(m.x - ax, m.y - ay));
+        }
+        if (od < r && od < best) { best = od; tgt = &o; }
+    }
+    bool big = w >= W_GUN1;
+    bool he = big && fireHE(u, tgt, w);
+    if (tgt && !(he && tgt->kind != UK_VEHICLE)) { fire(u, w, tgt, -1); return; }
+    // at the ground: a shell lands about there (the farther, the wider)
+    float spread = (0.12f + d * (big ? 0.03f : 0.05f)) * (u.moving ? 2.0f : 1.0f) / std::max(0.4f, u.kind == UK_VEHICLE ? u.accK : 1.0f);
+    float fx = d > 0.01f ? dx / d : 1.0f, fy = d > 0.01f ? dy / d : 0.0f;
+    float along = frand(rng, -1, 1) * spread, across = frand(rng, -0.6f, 0.6f) * spread;
+    float ex = std::clamp(ax + fx * along - fy * across, 0.1f, MAP_W - 0.1f);
+    float ey = std::clamp(ay + fy * along + fx * across, 0.1f, MAP_H - 0.1f);
+    float mx, my, mz;
+    muzzle(u, w, mx, my, mz);
+    Tracer trc{mx, my, ex, ey, big ? 0.18f : 0.08f, big ? 1.0f : (w == W_ATRIFLE ? 0.5f : 0.0f)};
+    trc.z0 = mz; trc.z1 = 0.05f;
+    tracers.push_back(trc);
+    if (big) emitPuff(mx, my, mz, 0.22f + 0.04f * (w - W_GUN1), 1.4f, Color(0.78f, 0.76f, 0.72f, 0.55f), 0.25f, 0.35f);
+    int bi = at((int)ex, (int)ey);
+    bool bld = bi >= 0 && buildings[bi].alive && buildings[bi].owner != u.team && buildings[bi].type != B_TRENCH && buildings[bi].type != B_BELT;
+    if (he) {
+        Unit* veh = nullptr;
+        for (auto& o : units)
+            if (o.alive && o.kind == UK_VEHICLE && o.id != u.id && std::hypot(o.x - ex, o.y - ey) < 0.6f) { veh = &o; break; }
+        heBlast(ex, ey, w, u, veh ? veh->id : -1);
+        if (veh && veh->alive) damageUnit(*veh, u, w, true);
+    } else if (big) {
+        booms.push_back({ex, ey, 0.45f, 0.4f + 0.15f * (w - W_GUN1)});
+        emitPuff(ex, ey, 0.05f, 0.3f, 2.0f, Color(0.42f, 0.36f, 0.28f, 0.6f), 0.5f, 0.3f);
+    } else emitPuff(ex, ey, 0.03f, 0.08f, 0.8f, Color(0.5f, 0.44f, 0.34f, 0.6f), 0.3f, 0.05f);
+    if (bld) hitBuilding(u, w, bi);
+}
+
+void Game::updateDirect(Unit& u, float dt) {
+    u.hasMove = false;
+    u.hasFace = false;
+    u.target = -1;
+    u.targetB = -1;
+    u.moving = false;
+    float aimA = std::atan2(u.dcAy - u.y, u.dcAx - u.x);
+    bool stuck = u.kind == UK_VEHICLE && (u.immobile || u.stunT > 0);
+    if (u.kind == UK_INF) {
+        float l = std::hypot(u.dcMx, u.dcMy);
+        u.running = u.dcSprint && l > 0.05f;
+        if (l > 0.05f) {
+            float sp = u.speed * stanceSpeed(u) * dt / std::max(1.0f, l);
+            u.x += u.dcMx * sp;
+            u.y += u.dcMy * sp;
+            u.facing = std::atan2(u.dcMy, u.dcMx);
+            u.trackPhase += sp * l;
+            u.moving = true;
+        }
+        u.turret = aimA;
+        if (!u.moving) u.facing = aimA;
+    } else if (u.kind == UK_VEHICLE) {
+        float thr = std::clamp(u.dcMx, -1.0f, 1.0f), steer = std::clamp(u.dcMy, -1.0f, 1.0f);
+        if (!stuck) {
+            if (std::fabs(steer) > 0.05f) {
+                u.facing += steer * u.turnRate * dt;
+                u.trackPhase += u.turnRate * dt * 0.2f;
+            }
+            if (std::fabs(thr) > 0.05f) {
+                float sp = u.speed * thr * (thr < 0 ? 0.45f : 1.0f) * dt; // reverse is slow
+                u.x += std::cos(u.facing) * sp;
+                u.y += std::sin(u.facing) * sp;
+                u.trackPhase += std::fabs(sp);
+                u.moving = true;
+            }
+        }
+        if (u.casemate || !u.hasTurret) u.turret = u.facing; // the whole vehicle aims
+        else u.turret = rotateToward(u.turret, aimA, u.traverse * dt);
+    } else { // an AT gun: the crew heaves the trail round
+        if (!u.towed) u.facing = rotateToward(u.facing, aimA, u.turnRate * 0.5f * dt);
+        u.turret = u.facing;
+    }
+    u.x = std::clamp(u.x, 0.5f, MAP_W - 0.2f);
+    u.y = std::clamp(u.y, 0.3f, MAP_H - 0.3f);
+    u.hasPost = true;
+    u.postX = u.x;
+    u.postY = u.y;
+    if (u.kind == UK_VEHICLE && u.stunT > 0) return;
+    if (u.running) return; // no shooting on the run
+    float off = std::fabs(angDiff(u.turret, aimA));
+    auto trigger = [&](WeaponId w, float& rl, bool held, float k, bool needAim) {
+        if (!held || w == W_NONE || rl > 0) return;
+        if (needAim && off > 0.12f) return;
+        fireAt(u, w, u.dcAx, u.dcAy);
+        u.lastFired = time;
+        rl = WEAPONS[w].reload * frand(rng, 0.9f, 1.15f) * k;
+    };
+    bool main = (u.dcFire & 1) != 0, mg = (u.dcFire & 2) != 0;
+    if (u.kind == UK_INF) { // the whole squad fires where its leader points
+        trigger(u.w1, u.rl1, main || mg, 1, false);
+        trigger(u.w2, u.rl2, main || mg, 1, false);
+        trigger(u.w3, u.rl3, main || mg, 1, false);
+        return;
+    }
+    bool gunMain = u.w1 >= W_GUN1;
+    if (!(u.kind == UK_VEHICLE && u.gunOut)) trigger(u.w1, u.rl1, gunMain ? main : (main || mg), u.kind == UK_VEHICLE ? u.reloadK : 1, true);
+    if (u.w2 != W_NONE && off < 0.35f) trigger(u.w2, u.rl2, gunMain ? mg : (main || mg), u.twinMG ? 0.6f : 1.0f, false);
 }

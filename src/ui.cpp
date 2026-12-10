@@ -432,6 +432,60 @@ static void inspector(App& a) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip(tr("The men run to the nearest rocks, walls, hedges, trees, craters, wrecks or foxholes\nand get down behind them, facing the enemy. With nothing nearby they go prone.\nOr right-click next to cover to send them into it."));
             }
         }
+        {   // Gates of Hell style orders: stance, fire mode, shells, stop, direct control
+            const Unit* first = nullptr;
+            bool anyInf = false, anyGun = false;
+            for (auto& u : g.units) {
+                if (!u.selected || u.team != g.me || !u.alive) continue;
+                if (!first) first = &u;
+                anyInf |= u.kind == UK_INF;
+                anyGun |= u.w1 >= W_GUN1;
+            }
+            if (first) {
+                auto choice = [&](const char* label, bool on) {
+                    if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.35f, 0.5f, 0.25f, 1));
+                    bool r = ImGui::SmallButton(label);
+                    if (on) ImGui::PopStyleColor();
+                    return r;
+                };
+                if (anyInf) {
+                    ImGui::TextDisabled(tr("Stance"));
+                    ImGui::SameLine();
+                    static const char* st[4] = {N_("Auto"), N_("Stand"), N_("Crouch (Alt)"), N_("Prone (Z)")};
+                    for (int k = 0; k < 4; k++) {
+                        if (k) ImGui::SameLine();
+                        if (choice(tr(st[k]), first->stance == k)) orderSelected(a, CMD_STANCE, k);
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip(tr("Lying down: slow, but hard to hit and a third as likely to be killed by a shell burst.\nCrouching is in between. Auto: the men stand, kneel or lie down as the fight goes.\nDouble right-click: sprint there (no stopping to shoot)."));
+                }
+                ImGui::TextDisabled(tr("Fire"));
+                ImGui::SameLine();
+                static const char* fm[3] = {N_("At will"), N_("Return fire"), N_("Hold fire")};
+                for (int k = 0; k < 3; k++) {
+                    if (k) ImGui::SameLine();
+                    if (choice(tr(fm[k]), first->fireMode == k)) orderSelected(a, CMD_FIREMODE, k);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(tr("H cycles. Hold fire keeps an ambush hidden; return fire shoots only when shot at."));
+                if (anyGun) {
+                    ImGui::TextDisabled(tr("Shells"));
+                    ImGui::SameLine();
+                    static const char* am[3] = {N_("By target"), N_("AP"), N_("HE")};
+                    for (int k = 0; k < 3; k++) {
+                        if (k) ImGui::SameLine();
+                        if (choice(tr(am[k]), first->ammo == k)) orderSelected(a, CMD_AMMO, k);
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip(tr("B cycles. AP pierces armour. HE bursts among the men: one shell kills everyone close to it.\nBy target: AP at vehicles, HE at infantry, guns and buildings."));
+                }
+                if (ImGui::Button(a.dcUnit >= 0 ? tr("Let go (E)") : tr("Take control (E)"))) toggleDirect(a);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(tr("Direct control: WASD moves (tanks: W/S drive, A/D steer), the mouse aims,\nleft button fires, right button the machine gun, Shift sprints, B changes the shell.\nE or Esc lets go."));
+                ImGui::SameLine();
+                if (ImGui::Button(tr("Stop (F)"))) orderSelected(a, CMD_STOP, 0);
+            }
+        }
         {   // split one rifle squad in two, or merge selected rifle squads
             std::vector<int> rifles;
             for (int i = 0; i < (int)g.units.size(); i++) {

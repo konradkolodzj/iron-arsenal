@@ -164,6 +164,16 @@ static void drawGroundDecals(App& a, Iso& iso) {
                 groundDecal(iso, TX_PUFF, cx, cy, r * 1.6f, r * 1.4f, hash2(x, y) * 3, 0.003f, Color(0.05f, 0.05f, 0.05f, 0.75f));
             }
         }
+    // fresh shell holes: thrown-up earth, the scorched pit, blackened at first
+    for (auto& c : g.craters) {
+        if (!onScreen(a.cam, a.cam.toScreen(c.x, c.y), m)) continue;
+        float fresh = std::max(0.0f, 1.0f - c.t / 40.0f);
+        float rot = c.x * 7.3f + c.y * 3.1f;
+        groundDecal(iso, TX_PUFF, c.x, c.y, c.r * 2.6f, c.r * 2.3f, rot, 0.0032f, Color(0.36f, 0.29f, 0.2f, 0.75f));
+        groundDecal(iso, TX_PUFF, c.x, c.y, c.r * 1.5f, c.r * 1.4f, rot + 1, 0.0036f, Color(0.2f, 0.16f, 0.11f, 0.85f));
+        groundDecal(iso, TX_PUFF, c.x, c.y, c.r * 0.85f, c.r * 0.8f, 0, 0.004f, Color(0.07f, 0.06f, 0.05f, 0.9f));
+        if (fresh > 0) groundDecal(iso, TX_PUFF, c.x, c.y, c.r * 3.2f, c.r * 3.0f, rot, 0.0034f, Color(0.04f, 0.035f, 0.03f, 0.45f * fresh));
+    }
 }
 
 // ------------------------------------------------------------------ trees (map and countryside)
@@ -1172,14 +1182,13 @@ static void drawUnit(App& a, Iso& iso, const Unit& u) {
                 weapon = m.weapon ? m.weapon : (int)W_RIFLE;
                 special = weapon == W_MG || weapon == W_ATRIFLE;
             }
-            if (m.moving) pose = SP_WALK;
+            int po = g.manPosture(u, i); // the same as the simulation reckons with (HE bursts, small-arms fire)
+            if (m.moving) pose = po == PO_PRONE ? SP_CRAWL : (po == PO_CROUCH ? SP_CROUCHWALK : (u.running ? SP_RUN : SP_WALK));
             else if (u.order == ORD_DIG && atSpot && m.hole && u.dig < 1) pose = SP_DIG;
-            else if (atSpot && m.hole && u.dig > 0.6f) pose = engaged || special ? SP_AIM : SP_KNEEL;
-            else if (u.order == ORD_PRONE || (u.order == ORD_COVER && atSpot && !m.cover)) pose = SP_PRONE;
-            else if (u.order == ORD_COVER && atSpot) pose = special ? SP_PRONE : (engaged && (i + u.id) % 2 ? SP_AIM : SP_KNEEL);
-            else if (special) pose = inTr ? SP_AIM : SP_PRONE;
-            else if (engaged) pose = inTr ? SP_AIM : ((i + u.id) % 3 == 0 ? SP_PRONE : (i % 2 ? SP_KNEEL : SP_AIM));
-            else pose = SP_STAND;
+            else if (po == PO_DUG) pose = engaged || special ? SP_AIM : (inTr ? SP_STAND : SP_KNEEL);
+            else if (po == PO_PRONE) pose = SP_PRONE;
+            else if (po == PO_CROUCH) pose = engaged || (u.order == ORD_COVER && (i + u.id) % 2) ? SP_KNEEL : SP_CROUCH;
+            else pose = engaged ? SP_AIM : SP_STAND;
             drawSoldier(iso, m.x, m.y, z, m.facing, f, pose, m.phase, weapon, hit);
         }
         return;
@@ -1239,6 +1248,11 @@ static P3 muzzleOf(const Unit& u) {
 // Everything that stands up is drawn a second time, flattened onto the ground along the sun, in one
 // colour. The stencil buffer makes each pixel darken once however many triangles cover it, and the
 // depth test keeps the shadow off anything standing higher than the ground (it shows on the ground only).
+std::vector<PoseDemo> g_poseDemo;
+static void drawPoseDemo(Iso& iso) {
+    for (auto& d : g_poseDemo) drawSoldier(iso, d.x, d.y, 0, d.facing, d.faction, d.pose, d.phase, d.weapon, 0);
+}
+
 static void drawShadowPass(App& a, Iso& iso, Batch& b) {
     Game& g = a.g;
     size_t nGlow = g_glows.size();
@@ -1267,6 +1281,7 @@ static void drawShadowPass(App& a, Iso& iso, Batch& b) {
         if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 160 * a.cam.zoom + (u.kind == UK_INF ? 80 : 0))) continue;
         drawUnit(a, iso, u);
     }
+    drawPoseDemo(iso);
     {   // the rally flag
         float rx = g.my().rallyX, ry = g.my().rallyY;
         Xf w0(0, 0, 0, 0);
@@ -1442,10 +1457,11 @@ void drawWorld(App& a, Batch& b) {
         if (!onScreen(a.cam, a.cam.toScreen(u.x, u.y), 160 * a.cam.zoom + (u.kind == UK_INF ? 80 : 0))) continue;
         drawUnit(a, iso, u);
     }
+    drawPoseDemo(iso);
     for (auto& fl : g.fallen) { // the dead sink into the mud during their last 30 s
         if (!onScreen(a.cam, a.cam.toScreen(fl.x, fl.y), 40 * a.cam.zoom + 10)) continue;
-        float z = (inTrench(g, fl.x, fl.y) ? -0.2f : 0.0f) - std::max(0.0f, fl.t - 120) / 30 * 0.12f;
-        drawSoldier(iso, fl.x, fl.y, z, fl.facing, fl.faction, SP_DEAD, 0, fl.weapon == W_MG || fl.weapon == W_ATRIFLE ? fl.weapon : W_RIFLE, 0);
+        float z = (inTrench(g, fl.x, fl.y) ? -0.2f : 0.0f) - std::max(0.0f, fl.t - 120) / 30 * 0.12f + fl.z;
+        drawSoldier(iso, fl.x, fl.y, z, fl.facing, fl.faction, SP_DEAD, (float)fl.lie, fl.weapon == W_MG || fl.weapon == W_ATRIFLE ? fl.weapon : W_RIFLE, 0);
     }
     // rally point flag
     {
@@ -1540,6 +1556,36 @@ void drawWorld(App& a, Batch& b) {
         }
     }
     for (auto& gl : g_glows) iso.sprite(TX_PUFF, gl.x, gl.y, gl.z, gl.size, gl.c);
+    // HE shell bursts: a white flash, the fireball, the blast ring racing out over the ground, the ground lit up
+    for (auto& bl : g.blasts) {
+        if (!onScreen(a.cam, a.cam.toScreen(bl.x, bl.y), 200 * a.cam.zoom + 40)) continue;
+        float k = bl.cal / 75.0f, t = bl.t;
+        if (t < 0.3f) groundDecal(iso, TX_PUFF, bl.x, bl.y, 2.8f * k, 2.8f * k, 0, 0.006f, Color(1, 0.75f, 0.4f, 0.55f * (1 - t / 0.3f)));
+        if (t < 0.1f) {
+            iso.sprite(TX_PUFF, bl.x, bl.y, 0.3f * k, 2.2f * k * (0.6f + t / 0.1f * 0.6f), Color(1, 0.97f, 0.85f, 1));
+            iso.sprite(TX_PUFF, bl.x, bl.y, 0.6f * k, 1.2f * k, Color(1, 1, 0.95f, 1 - t / 0.1f));
+        }
+        if (t < 0.55f) {
+            float f = t / 0.55f;
+            iso.sprite(TX_PUFF, bl.x, bl.y, (0.25f + 0.7f * f) * k, (0.8f + 1.1f * f) * k, Color(1, 0.55f + 0.25f * (1 - f), 0.15f, 0.95f * (1 - f) * (1 - f)), t * 3);
+            iso.sprite(TX_PUFF, bl.x + 0.12f * k, bl.y - 0.06f * k, (0.45f + 0.9f * f) * k, (0.55f + 0.9f * f) * k, Color(1, 0.4f, 0.08f, 0.85f * (1 - f) * (1 - f)), 1 + t * 2);
+            iso.sprite(TX_PUFF, bl.x - 0.1f * k, bl.y + 0.08f * k, (0.15f + 0.4f * f) * k, (0.5f + 0.8f * f) * k, Color(0.95f, 0.3f, 0.05f, 0.7f * (1 - f)), 2 + t);
+        }
+        if (t < 0.35f) { // the shock wave: a pale ring of dust spreading at the speed of sound (slowed down to be seen)
+            float r = (0.3f + 3.0f * t / 0.35f) * k, al = 0.35f * (1 - t / 0.35f);
+            V2 pr[24];
+            for (int i = 0; i < 24; i++) {
+                float an = i * 2 * PI_F / 24;
+                pr[i] = a.cam.toScreen(bl.x + std::cos(an) * r, bl.y + std::sin(an) * r, 0.03f);
+            }
+            for (int i = 0; i < 24; i++) b.line(pr[i], pr[(i + 1) % 24], 3.0f * a.cam.zoom + 1, Color(0.85f, 0.8f, 0.7f, al));
+        }
+    }
+    for (auto& d : g.debris) { // clods of earth
+        if (!onScreen(a.cam, a.cam.toScreen(d.x, d.y), 40 * a.cam.zoom + 10)) continue;
+        float al = std::min(1.0f, (d.life - d.t) * 2);
+        iso.sprite(TX_WHITE, d.x, d.y, d.z + d.size * 0.5f, d.size, d.col.withA(al), d.t * 9 + d.x);
+    }
     // explosions: a bright flash and a fireball
     for (auto& bmb : g.booms) {
         float k = std::clamp(bmb.t / 0.9f, 0.0f, 1.0f); // 1 at the start
@@ -1635,10 +1681,70 @@ void drawWorld(App& a, Batch& b) {
 }
 
 // ------------------------------------------------------------------ text overlay (ImGui background list)
+// direct control: the cross-hair (its ring fills while the gun reloads; red when out of range or the turret is
+// still turning), the range circle, and what the controls do
+static void drawDirectHud(App& a, ImDrawList* dl) {
+    Game& g = a.g;
+    Unit* u = g.unitById(a.dcUnit);
+    if (!u || !u->alive) return;
+    const Weapon& W = WEAPONS[u->w1];
+    float mx = a.mx, my = a.my;
+    float aimA = std::atan2(a.hover.y - u->y, a.hover.x - u->x);
+    float d = std::hypot(a.hover.x - u->x, a.hover.y - u->y);
+    float off = std::fabs(std::remainder(u->turret - aimA, 2 * PI_F));
+    bool inRange = d <= W.range * 1.15f;
+    bool ready = u->rl1 <= 0 && (u->kind == UK_INF || off < 0.12f) && inRange && !u->running;
+    ImU32 c = ready ? IM_COL32(120, 255, 120, 230) : IM_COL32(255, 90, 70, 230);
+    float r = ui(14);
+    dl->AddCircle(ImVec2(mx, my), r, IM_COL32(0, 0, 0, 120), 32, ui(4));
+    dl->AddCircle(ImVec2(mx, my), r, c, 32, ui(2));
+    for (int k = 0; k < 4; k++) {
+        float an = k * PI_F * 0.5f;
+        dl->AddLine(ImVec2(mx + std::cos(an) * r * 0.45f, my + std::sin(an) * r * 0.45f), ImVec2(mx + std::cos(an) * r * 1.5f, my + std::sin(an) * r * 1.5f), c, ui(1.5f));
+    }
+    float reload = W.reload * (u->kind == UK_VEHICLE ? u->reloadK : 1.0f);
+    if (u->rl1 > 0 && reload > 0) { // reload progress round the ring
+        float f = 1.0f - std::clamp(u->rl1 / reload, 0.0f, 1.0f);
+        dl->PathArcTo(ImVec2(mx, my), r + ui(5), -PI_F * 0.5f, -PI_F * 0.5f + f * 2 * PI_F, 32);
+        dl->PathStroke(IM_COL32(255, 220, 120, 230), 0, ui(3));
+    }
+    // where the gun points now
+    if (u->kind != UK_INF) {
+        V2 p0 = a.cam.toScreen(u->x, u->y, 0.5f);
+        V2 p1 = a.cam.toScreen(u->x + std::cos(u->turret) * std::min(d, W.range), u->y + std::sin(u->turret) * std::min(d, W.range), 0.1f);
+        dl->AddLine(ImVec2(p0.x, p0.y), ImVec2(p1.x, p1.y), IM_COL32(255, 255, 255, 60), ui(1.5f));
+    }
+    V2 pr[48];
+    for (int i = 0; i < 48; i++) {
+        float an = i * 2 * PI_F / 48;
+        pr[i] = a.cam.toScreen(u->x + std::cos(an) * W.range, u->y + std::sin(an) * W.range, 0.02f);
+    }
+    for (int i = 0; i < 48; i++) dl->AddLine(ImVec2(pr[i].x, pr[i].y), ImVec2(pr[(i + 1) % 48].x, pr[(i + 1) % 48].y), IM_COL32(255, 255, 255, 45), ui(1.5f));
+    // the panel
+    std::string ammo = u->w1 >= W_GUN1 ? (u->ammo == AM_AP ? tr("AP") : (u->ammo == AM_HE ? tr("HE") : tr("AP / HE by target"))) : "";
+    const char* st = u->stance == ST_PRONE ? tr("prone") : (u->stance == ST_CROUCH ? tr("crouching") : (u->stance == ST_STAND ? tr("standing") : tr("auto")));
+    std::string l1 = trf("DIRECT CONTROL: %s", u->name.c_str());
+    std::string l2 = u->kind == UK_VEHICLE ? std::string(tr("W/S drive, A/D steer, mouse aims the gun, LMB fire, RMB machine gun, B shell, E let go"))
+                                           : std::string(tr("WASD move, Shift sprint, mouse aim, LMB fire, Z / Ctrl prone, Alt crouch, E let go"));
+    std::string wname = u->w1 >= W_GUN1 ? gunName(u->w1 - W_GUN1 + 1, g.sd[u->team].faction) : tr(W.name);
+    std::string l3 = wname + (ammo.empty() ? "" : "  [" + ammo + "]") + (u->kind == UK_INF ? std::string("   ") + tr("Stance:") + " " + st : "") +
+                     (u->kind == UK_INF ? "   " + trf("Men %d/%d", u->men, u->maxMen) : "   " + trf("HP %d/%d", (int)u->hp, (int)u->maxHp));
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    float w = std::max({ImGui::CalcTextSize(l1.c_str()).x, ImGui::CalcTextSize(l2.c_str()).x, ImGui::CalcTextSize(l3.c_str()).x}) + ui(20);
+    float h = ImGui::GetTextLineHeightWithSpacing() * 3 + ui(12);
+    ImVec2 p0(ds.x * 0.5f - w * 0.5f, ds.y - h - ui(60));
+    dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(10, 12, 8, 170), ui(4));
+    float y = p0.y + ui(6), lh = ImGui::GetTextLineHeightWithSpacing();
+    dl->AddText(ImVec2(p0.x + ui(10), y), IM_COL32(255, 210, 120, 255), l1.c_str());
+    dl->AddText(ImVec2(p0.x + ui(10), y + lh), IM_COL32(230, 230, 215, 255), l3.c_str());
+    dl->AddText(ImVec2(p0.x + ui(10), y + lh * 2), IM_COL32(170, 175, 160, 255), l2.c_str());
+}
+
 void drawWorldOverlay(App& a) {
     Game& g = a.g;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     auto col = [](Color c) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a)); };
+    if (a.dcUnit >= 0 && a.screen == SCR_GAME) drawDirectHud(a, ImGui::GetForegroundDrawList());
     if (a.cam.zoom > 0.5f) {
         for (auto& bd : g.buildings) {
             if (!bd.alive || bd.type == B_BELT || bd.type == B_INSERTER || bd.type == B_TRENCH) continue;

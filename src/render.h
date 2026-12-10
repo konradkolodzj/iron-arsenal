@@ -159,11 +159,12 @@ private:
 struct P3 {
     float x, y, z;
 };
-P3 operator+(P3 a, P3 b);
-P3 operator-(P3 a, P3 b);
-P3 operator*(P3 a, float k);
-float dot3(P3 a, P3 b);
-P3 cross3(P3 a, P3 b);
+// (inline: the meshes call these millions of times a second)
+inline P3 operator+(P3 a, P3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline P3 operator-(P3 a, P3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline P3 operator*(P3 a, float k) { return {a.x * k, a.y * k, a.z * k}; }
+inline float dot3(P3 a, P3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline P3 cross3(P3 a, P3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 P3 norm3(P3 a);
 
 // local frame of a vehicle / figure: lx forward, ly left, lz up
